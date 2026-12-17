@@ -42,15 +42,30 @@ jobs:
         working-directory: ./app
         run: cargo build --release --target x86_64-pc-windows-gnu
 
+      - name: Verify executable exists
+        shell: pwsh
+        run: |
+          $exe = "app\target\x86_64-pc-windows-gnu\release\banana-optimizer.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Executable not found at $exe"
+            exit 1
+          }
+          Write-Host "Found: $exe"
+
       - name: Create portable package
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "portable\BananaOptimizer"
           Copy-Item "app\target\x86_64-pc-windows-gnu\release\banana-optimizer.exe" -Destination "portable\BananaOptimizer\BananaOptimizer.exe"
-          New-Item -ItemType File -Path "portable\BananaOptimizer\portable.txt" -Value "1" | Out-Null
+          Set-Content -Path "portable\BananaOptimizer\portable.txt" -Value "1"
           Copy-Item "LICENSE" -Destination "portable\BananaOptimizer\LICENSE" -ErrorAction SilentlyContinue
           Copy-Item "README.md" -Destination "portable\BananaOptimizer\README.md" -ErrorAction SilentlyContinue
-          Compress-Archive -Path "portable\BananaOptimizer\*" -DestinationPath "BananaOptimizer-Portable-${{ github.ref_name }}.zip" -Force
+          $zipName = "BananaOptimizer-Portable-${{ github.ref_name }}.zip"
+          if (Test-Path $zipName) { Remove-Item $zipName -Force }
+          Compress-Archive -Path "portable\BananaOptimizer\*" -DestinationPath $zipName -Force
+          Write-Host "Created: $zipName"
+          Get-Item $zipName | Select-Object Name, Length
 
       - name: Publish release (only on tags)
         if: startsWith(github.ref, 'refs/tags/')
