@@ -1,0 +1,62 @@
+---
+// FAQ section for SEO and user questions
+const faqs = [
+  {
+    q: 'O BananaOptimizer é realmente grátis?',
+    a: 'Sim. 100% gratuito, sem versão "Pro", sem assinatura, sem anúncios e sem coleta de dados. O código é aberto sob licença MIT.',
+  },
+  {
+    q: 'É seguro usar? Pode quebrar meu Windows?',
+    a: 'O app cria um ponto de restauração e backup do registro automaticamente antes de qualquer alteração. Todas as mudanças podem ser revertidas com um clique. Ainda assim, como qualquer otimizador, recomendamos ler o que cada opção faz antes de aplicar.',
+  },
+  {
+    q: 'Funciona no Windows 10 e 11?',
+    a: 'Sim, em ambas as versões 64-bit. O app detecta a versão do Windows e aplica apenas otimizações compatíveis.',
+  },
+  {
+    q: 'Preciso saber algo de informática?',
+    a: 'Não. Esse é o nosso diferencial. A interface mostra cada otimização em linguagem simples, com uma descrição curta e um botão "Otimizar" que aplica tudo de uma vez.',
+  },
+  {
+    q: 'Quanto FPS vou ganhar?',
+    a: 'Depende do seu hardware e de quão "sujo" está seu Windows. Em média, usuários relatam de 5% a 30% de ganho em jogos. Em PCs recém-formatados, o ganho é menor. Não prometemos milagres.',
+  },
+  {
+    q: 'Por que meu antivírus alerta?',
+    a: 'Ferramentas que modificam serviços e registro do Windows frequentemente disparam heurísticas de antivírus, especialmente apps novos. O código é aberto e cada release passa pelo VirusTotal. Você pode compilar o binário você mesmo.',
+  },
+  {
+    q: 'Como desinstalo?',
+    a: 'Se usou o instalador, desinstale pelo Painel de Controle normalmente. Se usou a versão portable, basta apagar o executável. O app não deixa serviços rodando em segundo plano.',
+  },
+]
+---
+<section class="py-20 sm:py-28 bg-gray-950 border-t border-gray-800">
+  <div class="section-container">
+    <div class="max-w-3xl mx-auto" data-reveal>
+      <h2 class="section-title text-center">
+        Perguntas{' '}
+        <span class="text-banana-400">frequentes</span>
+      </h2>
+      <p class="section-subtitle mx-auto text-center">
+        As dúvidas mais comuns antes de baixar.
+      </p>
+
+      <div class="mt-10 space-y-3">
+        {faqs.map((faq, idx) => (
+          <details class="group bg-gray-900/50 border border-gray-800 rounded-lg overflow-hidden" open={idx === 0}>
+            <summary class="flex items-center justify-between px-5 py-4 cursor-pointer list-none text-gray-100 font-medium hover:bg-gray-900/80 transition-colors [&::-webkit-details-marker]:hidden">
+              <span>{faq.q}</span>
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5 flex-shrink-0 text-gray-500 transition-transform duration-200 group-open:rotate-180" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </summary>
+            <div class="px-5 pb-4 text-sm text-gray-400 leading-relaxed">
+              {faq.a}
+            </div>
+          </details>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>

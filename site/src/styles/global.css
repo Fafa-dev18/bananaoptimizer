@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@theme {
+  --color-banana-50: #FFFBEB;
+  --color-banana-100: #FEF3C7;
+  --color-banana-200: #FDE68A;
+  --color-banana-300: #FCD34D;
+  --color-banana-400: #FFD600;
+  --color-banana-500: #E6C200;
+  --color-banana-600: #CA8A04;
+  --color-banana-700: #A16207;
+  --color-banana-800: #854D0E;
+  --color-banana-900: #713F12;
+  --color-banana-950: #422006;
+
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Anchor offset for fixed header */
+section[id] { scroll-margin-top: 72px; }
+
+/* Smooth scroll + reduced motion */
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Scroll reveal */
+[data-reveal] {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 0.6s ease-out, transform 0.6s ease-out;
+}
+[data-reveal].revealed {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Selection */
+::selection {
+  background: #FFD600;
+  color: #0A0A0F;
+}
+
+/* Focus */
+:focus-visible {
+  outline: 2px solid #FFD600;
+  outline-offset: 2px;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: #0A0A0F; }
+::-webkit-scrollbar-thumb { background: #1E222A; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: #2A2F3A; }
+
+/* Components */
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-base font-semibold text-gray-950 bg-banana-400 rounded-lg hover:bg-banana-300 active:scale-[0.98] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-banana-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-base font-medium text-gray-100 bg-gray-800 border border-gray-700 rounded-lg hover:bg-gray-700 hover:border-gray-600 active:scale-[0.98] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-banana-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-gray-300 hover:text-gray-100 hover:bg-gray-800 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-banana-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950;
+  }
+  .card {
+    @apply bg-gray-900/50 border border-gray-800 rounded-xl p-6 transition-all duration-300 hover:border-gray-700 hover:bg-gray-900/80;
+  }
+  .section-container {
+    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8;
+  }
+  .section-title {
+    @apply text-3xl sm:text-4xl font-bold text-gray-100 tracking-tight;
+  }
+  .section-subtitle {
+    @apply mt-4 text-lg sm:text-xl text-gray-400 max-w-2xl;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-gray-900 bg-banana-400 rounded-full;
+  }
+  .trust-badge {
+    @apply inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-gray-300 bg-gray-800 border border-gray-700 rounded-full;
+  }
+  .accordion-trigger {
+    @apply w-full flex items-center justify-between px-4 py-4 text-left text-gray-100 font-medium bg-gray-900/50 border border-gray-800 rounded-lg hover:bg-gray-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-banana-400;
+  }
+  .accordion-content {
+    @apply px-4 pb-4 text-gray-300 text-sm leading-relaxed border-l-2 border-gray-700 pl-4 ml-2;
+  }
+  .code-block {
+    @apply bg-gray-950 border border-gray-800 rounded-lg p-4 font-mono text-sm text-gray-300 overflow-x-auto;
+  }
+  .benchmark-card {
+    @apply relative overflow-hidden bg-gradient-to-br from-gray-900/80 to-gray-950 border border-gray-800 rounded-xl p-6 transition-all duration-300 hover:border-banana-400/50 hover:shadow-[0_0_30px_rgba(255,214,0,0.1)];
+  }
+  .step-number {
+    @apply flex-shrink-0 w-12 h-12 rounded-xl bg-banana-400/20 text-banana-400 font-bold text-2xl flex items-center justify-center;
+  }
+  .check-list li {
+    @apply flex items-start gap-3 py-2 text-gray-300;
+  }
+  .check-list li::before {
+    content: '✓';
+    @apply flex-shrink-0 w-5 h-5 text-banana-400 font-bold text-lg;
+  }
+}

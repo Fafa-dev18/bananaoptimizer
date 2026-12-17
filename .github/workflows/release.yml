@@ -1,0 +1,73 @@
+name: Build BananaOptimizer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de release (ex: v1.0.0)"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          target: x86_64-pc-windows-gnu
+
+      - name: Install MinGW assembler (needed by Rust toolchain)
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-ucrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip" -OutFile winlibs.zip
+          Expand-Archive winlibs.zip -DestinationPath .\winlibs
+          echo "MINGW64=$PWD\winlibs\mingw64\bin" >> $env:GITHUB_PATH
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: Run tests
+        working-directory: ./app
+        run: cargo test --release
+
+      - name: Build release (Windows 64-bit)
+        working-directory: ./app
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Create portable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path portable\BananaOptimizer
+          Copy-Item "app\target\x86_64-pc-windows-gnu\release\banana-optimizer.exe" -Destination "portable\BananaOptimizer\BananaOptimizer.exe"
+          New-Item -ItemType File -Path "portable\BananaOptimizer\portable.txt" -Value "1" | Out-Null
+          Copy-Item "LICENSE" -Destination "portable\BananaOptimizer\LICENSE" -ErrorAction SilentlyContinue
+          Copy-Item "README.md" -Destination "portable\BananaOptimizer\README.md" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "portable\BananaOptimizer\*" -DestinationPath "BananaOptimizer-Portable-${{ github.ref_name }}.zip" -Force
+
+      - name: Publish release (only on tags)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            BananaOptimizer-Portable-${{ github.ref_name }}.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

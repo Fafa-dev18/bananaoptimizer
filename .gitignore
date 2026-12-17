@@ -1,0 +1,10 @@
+target/
+*.exe
+*.zip
+app/target/
+site/node_modules/
+site/dist/
+site/.astro/
+*.log
+backup-*.json
+data/

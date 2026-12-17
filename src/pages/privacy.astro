@@ -1,0 +1,40 @@
+---
+import Layout from '../layouts/Layout.astro'
+import Header from '../components/Header.astro'
+import Footer from '../components/Footer.astro'
+---
+<Layout
+  title="Política de Privacidade — BananaOptimizer"
+  description="Política de privacidade do BananaOptimizer. O site não coleta dados pessoais e o aplicativo não envia telemetria."
+  canonicalURL="https://bananaoptimizer.dev"
+>
+  <Header slot="header" />
+  <article class="section-container py-16 sm:py-24 max-w-3xl">
+    <h1 class="section-title">Política de Privacidade</h1>
+    <p class="mt-3 text-sm text-gray-500">Última atualização: dezembro de 2026</p>
+
+    <div class="mt-8 space-y-6 text-gray-300 leading-relaxed text-sm sm:text-base">
+      <section>
+        <h2 class="text-xl font-semibold text-gray-100 mb-2">Resumo</h2>
+        <p>O BananaOptimizer não coleta, armazena nem compartilha dados pessoais. O site é estático e não usa cookies de rastreamento, analytics ou pixels de terceiros.</p>
+      </section>
+      <section>
+        <h2 class="text-xl font-semibold text-gray-100 mb-2">Aplicativo</h2>
+        <p>O aplicativo roda localmente no seu PC. As otimizações são aplicadas apenas na sua máquina. Nenhuma informação sobre hardware, uso ou hábitos é enviada para nós ou para terceiros.</p>
+      </section>
+      <section>
+        <h2 class="text-xl font-semibold text-gray-100 mb-2">Backups</h2>
+        <p>Os backups de registro criados pelo aplicativo ficam armazenados localmente em <code class="text-banana-400">%APPDATA%\BananaOptimizer\backup\</code> e nunca saem do seu computador.</p>
+      </section>
+      <section>
+        <h2 class="text-xl font-semibold text-gray-100 mb-2">Links externos</h2>
+        <p>O site contém links para GitHub e Discord. Ao acessá-los, aplicam-se as políticas de privacidade dessas plataformas.</p>
+      </section>
+      <section>
+        <h2 class="text-xl font-semibold text-gray-100 mb-2">Contato</h2>
+        <p>Dúvidas sobre privacidade podem ser abertas como issue no repositório do GitHub do projeto.</p>
+      </section>
+    </div>
+  </article>
+  <Footer slot="footer" />
+</Layout>

@@ -1,0 +1,34 @@
+# Way to install BananaOptimizer
+
+!define APP_NAME "BananaOptimizer"
+!define APP_EXE "banana-optimizer.exe"
+!define APP_VERSION "1.0.0"
+!define PUBLISHER "BananaOptimizer"
+
+RequestExecutionLevel admin
+InstallDir "$PROGRAMFILES64\BananaOptimizer"
+
+Section "Install"
+  SetOutPath "$INSTDIR"
+  File "app/target/x86_64-pc-windows-gnu/release/banana-optimizer.exe"
+  File "LICENSE"
+  File "README.md"
+
+  CreateShortCut "$SMPROGRAMS\$APP_NAME.lnk" "$INSTDIR\$APP_EXE"
+  CreateShortCut "$DESKTOP\$APP_NAME.lnk" "$INSTDIR\$APP_EXE"
+
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$APP_NAME" "DisplayName" "$APP_NAME"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$APP_NAME" "UninstallString" `"$INSTDIR\uninstall.exe`""
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$APP_NAME" "Publisher" "$PUBLISHER"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$APP_NAME" "DisplayVersion" "$APP_VERSION"
+SectionEnd
+
+Section "Uninstall"
+  Delete "$INSTDIR\$APP_EXE"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\README.md"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\$APP_NAME.lnk"
+  Delete "$DESKTOP\$APP_NAME.lnk"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$APP_NAME"
+SectionEnd
