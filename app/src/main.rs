@@ -1,188 +1,101 @@
-use banana_optimizer::catalog::{self, APP_VERSION};
-use banana_optimizer::engine::{self, ApplyOptions};
-use banana_optimizer::model::format_bytes;
-use banana_optimizer::storage;
-use banana_optimizer::win;
-use banana_optimizer::gui;
+use crate::app::BananaApp;
+use crate::engine::executor::ensure_admin_or_relaunch;
+use crate::logger::init_logger;
+use anyhow::Result;
+use eframe::egui;
+use std::sync::Arc;
 
-fn print_help() {
-    println!(
-        r#"BananaOptimizer v{APP_VERSION}
-Otimizador de Windows gratuito, open source e feito em Rust.
+fn main() -> Result<()> {
+    init_logger();
+    if let Err(e) = ensure_admin_or_relaunch() {
+        tracing::warn!("Falha ao elevar privilégios: {}", e);
+    }
 
-USO:
-  BananaOptimizer.exe                         Abre a interface gráfica
-  BananaOptimizer.exe --list                  Lista todas as otimizações
-  BananaOptimizer.exe --system-info           Mostra informações do sistema
-  BananaOptimizer.exe --status                Mostra admin, modo e backups
-  BananaOptimizer.exe --dry-run [IDS|default|all]  Simula sem alterar nada
-  BananaOptimizer.exe --apply [IDS|default|all] [--no-restore-point]
-  BananaOptimizer.exe --revert-all            Restaura todos os backups
-  BananaOptimizer.exe --portable              Força o modo portable
-  BananaOptimizer.exe --version               Mostra a versão
-  BananaOptimizer.exe --help                  Mostra esta ajuda
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([900.0, 600.0])
+            .with_title("BananaOptimizer")
+            .with_app_id("com.bananaoptimizer.app")
+            .with_window_icon(load_icon()),
+        centered: true,
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
 
-OPÇÕES:
-  IDS pode ser uma lista separada por vírgula: gaming,network,telemetry
-  default = otimizações recomendadas | all = todas (inclui debloat)
-  --apply exige execução como Administrador.
-"#
-    );
+    eframe::run_native(
+        "BananaOptimizer",
+        options,
+        Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
+            setup_theme(&cc.egui_ctx);
+            Ok(Box::new(BananaApp::new(cc.egui_ctx.clone())))
+        }),
+    )?;
+    Ok(())
 }
 
-fn print_list() {
-    println!("BananaOptimizer v{APP_VERSION} — catálogo de otimizações\n");
-    for feature in catalog::features() {
-        let tags = [
-            if feature.recommended { "recomendado" } else { "" },
-            if feature.admin_required { "admin" } else { "usuário" },
-            if feature.reversible { "reversível" } else { "não reversível" },
-            match feature.risk {
-                banana_optimizer::model::Risk::Safe => "seguro",
-                banana_optimizer::model::Risk::Advanced => "avançado",
+fn load_icon() -> Option<egui::IconData> {
+    None
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    ctx.set_fonts(fonts);
+}
+
+fn setup_theme(ctx: &egui::Context) {
+    use egui::{Color32, Visuals, Style, CornerRadius, Shadow, Stroke, Widgets};
+
+    let mut style = Style::default();
+    style.visuals = Visuals {
+        dark_mode: true,
+        override_text_color: Some(Color32::from_rgb(0xE8, 0xE8, 0xE8)),
+        window_corner_radius: CornerRadius::same(10),
+        window_shadow: Shadow::NONE,
+        panel_fill: Color32::from_rgb(0x14, 0x14, 0x18),
+        extreme_bg_color: Color32::from_rgb(0x0D, 0x0D, 0x10),
+        faint_bg_color: Color32::from_rgb(0x1A, 0x1A, 0x20),
+        widgets: Widgets {
+            noninteractive: egui::widgets::Noninteractive {
+                bg_fill: Color32::from_rgb(0x1E, 0x1E, 0x24),
+                weak_bg_fill: Color32::from_rgb(0x24, 0x24, 0x2C),
+                bg_stroke: Stroke::new(1.0, Color32::from_rgb(0x30, 0x30, 0x3A)),
+                fg_stroke: Stroke::new(1.0, Color32::from_rgb(0xA0, 0xA0, 0xA0)),
+                rounding: CornerRadius::same(8),
+                expansion: 0.0,
             },
-        ]
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-        println!("  {:<14} {:<24} [{}]", feature.id, feature.title, tags);
-        println!("                 {}", feature.description);
-    }
-    println!("\nPadrão (recomendadas): {}", catalog::recommended_ids().join(","));
-    println!("Todas: {}", catalog::all_ids().join(","));
-}
-
-fn print_system_info() {
-    let info = win::system_info();
-    println!("Sistema : {}", info.os);
-    println!("CPU     : {}", info.cpu);
-    println!("Memória : {:.1} GB", info.ram_gb);
-    println!("Admin   : {}", if info.admin { "sim" } else { "não" });
-    println!("Portable: {}", if info.portable { "sim" } else { "não" });
-    println!("Dados   : {}", info.data_dir);
-}
-
-fn print_status() {
-    let info = win::system_info();
-    let backups = storage::list_backups();
-    println!("BananaOptimizer v{APP_VERSION}");
-    println!("Administrador : {}", if info.admin { "sim" } else { "não" });
-    println!("Modo          : {}", if info.portable { "portable" } else { "instalado" });
-    println!("Pasta de dados: {}", info.data_dir);
-    println!("Backups       : {}", backups.len());
-    for backup in backups.iter().take(10) {
-        println!(
-            "  - {}",
-            backup.file_name().unwrap_or_default().to_string_lossy()
-        );
-    }
-}
-
-fn target_argument(args: &[String], flag_index: usize) -> String {
-    args.get(flag_index + 1)
-        .filter(|a| !a.starts_with("--"))
-        .cloned()
-        .unwrap_or_else(|| "default".to_string())
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut no_restore_point = false;
-    let mut cli_mode = false;
-    let mut portable = false;
-
-    for arg in &args {
-        match arg.as_str() {
-            "--help" | "-h" | "--version" | "-V" | "--list" | "--system-info" | "--status"
-            | "--dry-run" | "--apply" | "--revert-all" => cli_mode = true,
-            "--no-restore-point" => no_restore_point = true,
-            "--portable" => portable = true,
-            _ => {}
-        }
-    }
-
-    if portable {
-        std::env::set_var("BANANA_PORTABLE", "1");
-    }
-
-    if cli_mode {
-        for (index, arg) in args.iter().enumerate() {
-            match arg.as_str() {
-                "--help" | "-h" => {
-                    print_help();
-                    return;
-                }
-                "--version" | "-V" => {
-                    println!("BananaOptimizer v{APP_VERSION}");
-                    return;
-                }
-                "--list" => {
-                    print_list();
-                    return;
-                }
-                "--system-info" => {
-                    print_system_info();
-                    return;
-                }
-                "--status" => {
-                    print_status();
-                    return;
-                }
-                "--dry-run" => {
-                    let ids = catalog::selected_ids(&target_argument(&args, index));
-                    let report = engine::apply(
-                        &ids,
-                        ApplyOptions {
-                            dry_run: true,
-                            create_restore_point: false,
-                        },
-                        &mut |_| {},
-                    );
-                    for line in &report.lines {
-                        println!("{line}");
-                    }
-                    if report.errors > 0 {
-                        std::process::exit(1);
-                    }
-                    return;
-                }
-                "--apply" => {
-                    let ids = catalog::selected_ids(&target_argument(&args, index));
-                    let report = engine::apply(
-                        &ids,
-                        ApplyOptions {
-                            dry_run: false,
-                            create_restore_point: !no_restore_point,
-                        },
-                        &mut |message| println!(">> {message}"),
-                    );
-                    for line in &report.lines {
-                        println!("{line}");
-                    }
-                    if report.freed_bytes > 0 {
-                        println!("Espaço liberado: {}", format_bytes(report.freed_bytes));
-                    }
-                    if report.errors > 0 {
-                        std::process::exit(1);
-                    }
-                    return;
-                }
-                "--revert-all" => {
-                    let report = engine::revert_all(&mut |message| println!(">> {message}"));
-                    for line in &report.lines {
-                        println!("{line}");
-                    }
-                    if report.errors > 0 {
-                        std::process::exit(1);
-                    }
-                    return;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // GUI mode
-    gui::run();
+            inactive: egui::widgets::Button {
+                bg_fill: Color32::from_rgb(0x26, 0x26, 0x2E),
+                weak_bg_fill: Color32::from_rgb(0x2E, 0x2E, 0x38),
+                bg_stroke: Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x44)),
+                fg_stroke: Stroke::new(1.0, Color32::from_rgb(0xE0, 0xE0, 0xE0)),
+                rounding: CornerRadius::same(8),
+                expansion: 1.0,
+            },
+            hovered: egui::widgets::Button {
+                bg_fill: Color32::from_rgb(0x32, 0x32, 0x3C),
+                weak_bg_fill: Color32::from_rgb(0x3A, 0x3A, 0x44),
+                bg_stroke: Stroke::new(1.0, Color32::from_rgb(0xFA, 0xCC, 0x15)),
+                fg_stroke: Stroke::new(1.0, Color32::WHITE),
+                rounding: CornerRadius::same(8),
+                expansion: 2.0,
+            },
+            active: egui::widgets::Button {
+                bg_fill: Color32::from_rgb(0xFA, 0xCC, 0x15),
+                weak_bg_fill: Color32::from_rgb(0xFA, 0xCC, 0x15),
+                bg_stroke: Stroke::new(1.0, Color32::from_rgb(0xE6, 0xB8, 0x00)),
+                fg_stroke: Stroke::new(1.0, Color32::BLACK),
+                rounding: CornerRadius::same(8),
+                expansion: 1.0,
+            },
+            open: egui::widgets::Button { ..Default::default() },
+        },
+        ..Default::default()
+    };
+    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+    style.spacing.button_padding = egui::vec2(18.0, 12.0);
+    style.spacing.indent = 24.0;
+    style.spacing.window_margin = egui::style::Margin::same(16);
+    ctx.set_style(style);
 }

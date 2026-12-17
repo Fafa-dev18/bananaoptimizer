@@ -1,6 +1,6 @@
-pub mod catalog;
+pub mod app;
 pub mod engine;
-pub mod gui;
-pub mod model;
-pub mod storage;
-pub mod win;
+pub mod tweaks;
+pub mod apps;
+pub mod ui;
+pub mod logger;

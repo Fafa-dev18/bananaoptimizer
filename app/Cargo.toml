@@ -2,7 +2,7 @@
 name = "banana-optimizer"
 version = "1.0.0"
 edition = "2021"
-description = "Otimizador de Windows gratuito, open source e feito em Rust."
+description = "Windows optimizer & debloater — native Rust, portable, reversible"
 license = "MIT"
 repository = "https://github.com/bananaoptimizer/bananaoptimizer"
 authors = ["BananaOptimizer Contributors"]
@@ -12,23 +12,34 @@ name = "banana-optimizer"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.29.1", default-features = false, features = ["default_fonts", "glow"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.28"
+egui_extras = "0.28"
+tokio = { version = "1.40", features = ["rt-multi-thread", "process", "macros", "time"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
 winreg = "0.52"
 dirs = "5"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-windows-sys = { version = "0.59", features = [
-  "Win32_Foundation",
-  "Win32_UI_Shell",
-  "Win32_UI_WindowsAndMessaging",
-  "Win32_System_Console",
-  "Win32_System_SystemInformation",
-] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+once_cell = "1.19"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+debug = false
