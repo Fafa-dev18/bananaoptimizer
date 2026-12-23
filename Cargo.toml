@@ -1,6 +1,6 @@
 [package]
 name = "bananaoptimizer"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 description = "Otimizador leve e portável para Windows e Linux, com interface gráfica: seguro, reversível, sem tweak milagroso."
 license = "MIT"

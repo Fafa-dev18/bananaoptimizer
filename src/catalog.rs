@@ -266,6 +266,21 @@ static DELIVERY_OPT: &[RegVal] = &[
 static LLMNR: &[RegVal] = &[
     rv(r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", "EnableMulticast", 0),
 ];
+static RECALL: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "AllowRecallEnablement", 0),
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 1),
+];
+static LOCALIZACAO: &[RegVal] = &[
+    rt(r"HKCU\Software\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}", "Value", "Deny"),
+];
+static CONSUMER_FEATURES: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures", 1),
+    rv(CDM, "SilentInstalledAppsEnabled", 0),
+];
+static EDGE_SEGUNDO_PLANO: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 0),
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 0),
+];
 
 macro_rules! item {
     ($id:expr, $nome:expr, $cat:expr, $risco:expr, $admin:expr, $reiniciar:expr,
@@ -556,6 +571,42 @@ pub static CATALOGO: &[Item] = &[
         "Registro Remoto não precisa ficar acessível; relatório de erros sobe só quando algo trava.",
         "menos superfície e processo", "Moderado: precisa administrador.",
         Acao::ServicosManual(&["RemoteRegistry", "WerSvc"])),
+
+    item!("sem-recall", "Bloquear Recall (captura de tela por IA)", "Privacidade", Seguro, true, false,
+        "Impede a ativação do Recall, que fotografa a tela periodicamente para busca por IA. No seu Xeon sem NPU ele nem roda hoje; é trava preventiva.",
+        "privacidade preventiva", "Precisa abrir como administrador.",
+        Acao::Registro(RECALL)),
+    item!("sem-localizacao", "Desligar localização do sistema", "Privacidade", Moderado, false, false,
+        "Nenhum app acessa a localização pelo sensor do Windows.",
+        "privacidade", "Moderado: quebra 'encontrar meu dispositivo' e fuso horário automático.",
+        Acao::Registro(LOCALIZACAO)),
+    item!("sem-apps-promovidos", "Impedir instalação automática de apps promovidos", "Privacidade", Seguro, true, false,
+        "O Windows para de instalar Candy Crush e afins sozinho, de forma permanente por política.",
+        "sistema limpo para sempre", "Precisa abrir como administrador.",
+        Acao::Registro(CONSUMER_FEATURES)),
+    item!("edge-sem-segundo-plano", "Edge sem ficar residente em segundo plano", "Sistema e interface", Seguro, true, false,
+        "O Edge para de pré-carregar ao ligar e de ficar aberto sem janela. Não remove o Edge.",
+        "RAM e processo a menos", "Precisa abrir como administrador.",
+        Acao::Registro(EDGE_SEGUNDO_PLANO)),
+    item!("tarefas-telemetria", "Desligar tarefas agendadas de telemetria/compatibilidade", "Privacidade", Moderado, true, false,
+        "Desliga Consolidator, UsbCeip e Compatibility Appraiser, que causam pico de disco/CPU do nada.",
+        "menos pico aleatório", "Moderado: precisa administrador. O Appraiser é usado na checagem de upgrade do Windows.",
+        Acao::Comando {
+            aplicar: &[
+                &["powershell", "-NoProfile", "-Command", "Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue | Out-Null"],
+            ],
+            desfazer: &[
+                &["powershell", "-NoProfile", "-Command", "Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue | Out-Null"],
+            ],
+            rotulo: "Disable-ScheduledTask (telemetria/compatibilidade)",
+        }),
+    item!("limpeza-componentes", "Limpeza oficial de componentes do Windows (DISM)", "Limpeza e espaço", Moderado, true, false,
+        "Remove versões antigas de componentes do WinSxS pelo caminho oficial da Microsoft, sem o /ResetBase que impede desinstalar update. Pode demorar minutos.",
+        "alguns GB no SSD", "Moderado: precisa administrador e demora. Sem desfazer.",
+        Acao::Comando {
+            aplicar: &[&["DISM", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]],
+            desfazer: &[], rotulo: "DISM /StartComponentCleanup",
+        }),
     // ================= Linux =================
     item_linux!("linux-sem-animacoes", "Desligar animações do GNOME", "Linux", Seguro,
         "Desliga as animações da interface do GNOME. Em hardware antigo a sensação de resposta melhora na hora.",
@@ -595,6 +646,15 @@ pub static CATALOGO: &[Item] = &[
             aplicar: &[&["flatpak", "uninstall", "--unused", "-y"]],
             desfazer: &[], rotulo: "flatpak uninstall --unused",
         }),
+
+    item_linux!("linux-fstrim", "TRIM semanal do SSD (fstrim.timer)", "Linux", Seguro,
+        "Ativa a manutenção semanal do SSD pelo caminho oficial do systemd. Mantém o SSD saudável e consistente.",
+        "longevidade do SSD", "Pode pedir senha de administrador ao aplicar.",
+        Acao::Comando {
+            aplicar: &[&["systemctl", "enable", "--now", "fstrim.timer"]],
+            desfazer: &[&["systemctl", "disable", "--now", "fstrim.timer"]],
+            rotulo: "systemctl enable --now fstrim.timer",
+        }),
 ];
 
 pub fn buscar(id: &str) -> Option<&'static Item> {
@@ -617,7 +677,7 @@ pub fn preset(nome: &str) -> Option<Vec<&'static Item>> {
         "essencial" => &[
             "sem-sugestoes", "privacidade-basica", "mostrar-extensoes", "sem-widgets",
             "sem-copilot", "sem-destaques-busca", "sem-notif-sync", "area-transferencia",
-            "linux-sem-animacoes", "linux-modo-escuro",
+            "sem-apps-promovidos", "edge-sem-segundo-plano", "linux-sem-animacoes", "linux-modo-escuro", "linux-fstrim",
         ],
         "gamer" => &[
             "sem-sugestoes", "game-mode", "sem-game-dvr", "mouse-sem-aceleracao",
@@ -627,7 +687,7 @@ pub fn preset(nome: &str) -> Option<Vec<&'static Item>> {
         "privacidade" => &[
             "privacidade-basica", "telemetria-minima", "sem-sugestoes", "sem-p2p-update",
             "historico-atividade", "digitacao-privacidade", "sem-feedback",
-            "idioma-sites", "busca-sem-web", "sem-recentes", "linux-sem-busca-externa",
+            "idioma-sites", "busca-sem-web", "sem-recentes", "sem-recall", "sem-apps-promovidos", "linux-sem-busca-externa",
         ],
         _ => return None,
     };

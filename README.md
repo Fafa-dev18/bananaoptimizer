@@ -10,7 +10,7 @@ ganho honesto declarado, risco e desfazer**.
 
 - **Interface gráfica bonita e leve** (egui, tema escuro): abrir com dois
   cliques, sem instalar nada. Executável único de ~5 MB, portátil.
-- **67 opções reais** organizadas por categoria, com busca e interruptor
+- **74 opções reais** organizadas por categoria, com busca e interruptor
   por item. O interruptor só **seleciona**: nada muda antes da simulação.
 - **Simulação obrigatória:** você confere exatamente o que muda, valor a
   valor, antes de aplicar.
