@@ -49,15 +49,15 @@ meses depois — o programa explica o porquê de cada um.
 
 ## Como usar
 
-Baixe o executável portátil na aba **Releases** do repositório
-(`BananaOptimizer.exe` para Windows, `BananaOptimizer-linux` para Linux),
-abra o terminal na pasta do arquivo e rode:
+Baixe o zip portátil na aba **Releases** do repositório, extraia,
+abra o terminal na pasta extraída e rode:
 
 ```powershell
 .\BananaOptimizer.exe simular gamer
 ```
 
-No Linux: `chmod +x BananaOptimizer-linux` e depois
+No Linux, compile do código (abaixo) ou use o binário
+`BananaOptimizer-linux`: `chmod +x BananaOptimizer-linux` e depois
 `./BananaOptimizer-linux simular gamer`.
 
 Ou compile do código:
