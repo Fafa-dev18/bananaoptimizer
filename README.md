@@ -49,8 +49,18 @@ meses depois — o programa explica o porquê de cada um.
 
 ## Como usar
 
-Baixe o executável portátil (aba **Actions** do repositório → workflow
-*Build portátil* → artefato da sua plataforma) ou compile:
+Baixe o executável portátil na aba **Releases** do repositório
+(`BananaOptimizer.exe` para Windows, `BananaOptimizer-linux` para Linux),
+abra o terminal na pasta do arquivo e rode:
+
+```powershell
+.\BananaOptimizer.exe simular gamer
+```
+
+No Linux: `chmod +x BananaOptimizer-linux` e depois
+`./BananaOptimizer-linux simular gamer`.
+
+Ou compile do código:
 
 ```bash
 cargo build --release
@@ -85,8 +95,9 @@ src/engine.rs    detectar, simular, aplicar, desfazer
 src/backup.rs    backup JSON do estado anterior
 ```
 
-As pastas `app/`, `site/`, `portable/` e `packaging/` são da tentativa
-anterior e estão aposentadas; o programa atual é o da raiz.
+As pastas `site/`, `portable/` e `packaging/` são da tentativa anterior e
+estão aposentadas. A pasta `app/` é só a entrada de build do workflow
+existente e aponta para o programa da raiz — o código de verdade é o da raiz.
 
 ## Testes
 
