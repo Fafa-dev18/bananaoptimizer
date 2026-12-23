@@ -19,18 +19,61 @@ pub fn compativel(item: &Item) -> bool {
     item.sistema == sistema_atual()
 }
 
+/// Evento ao vivo para o terminal da interface. A string do comando é
+/// montada dos MESMOS programa/args passados ao Command — nunca
+/// reconstruída à mão, para o terminal mostrar o que realmente rodou.
+pub enum Evento {
+    Comando { programa: String, args: Vec<String> },
+    Saida { texto: String, erro: bool },
+    Linha { texto: String },
+}
+
+pub type Callback<'a> = &'a mut dyn FnMut(Evento);
+
 fn rodar(programa: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(programa)
-        .args(args)
-        .output()
-        .map_err(|e| format!("não consegui executar {programa}: {e}"))?;
+    let mut vazio = |_: Evento| {};
+    rodar_ev(programa, args, &mut vazio, false)
+}
+
+/// mostrar=true só para comando de ESCRITA (aplicar/desfazer/instalar).
+/// Leitura (reg query, sc qc, gsettings get) é ruído e não vai ao terminal.
+fn rodar_ev(programa: &str, args: &[&str], cb: Callback, mostrar: bool) -> Result<String, String> {
+    if mostrar {
+        cb(Evento::Comando {
+            programa: programa.to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        });
+    }
+    let out = match Command::new(programa).args(args).output() {
+        Ok(o) => o,
+        Err(e) => {
+            let msg = format!("não consegui executar {programa}: {e}");
+            if mostrar {
+                cb(Evento::Saida { texto: msg.clone(), erro: true });
+            }
+            return Err(msg);
+        }
+    };
     let texto = String::from_utf8_lossy(&out.stdout).to_string();
     if out.status.success() {
+        if mostrar && !texto.trim().is_empty() {
+            cb(Evento::Saida { texto: texto.trim().to_string(), erro: false });
+        }
         Ok(texto)
     } else {
         let erro = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if erro.is_empty() { texto.trim().to_string() } else { erro })
+        let msg = if erro.is_empty() { texto.trim().to_string() } else { erro };
+        if mostrar && !msg.is_empty() {
+            cb(Evento::Saida { texto: msg.clone(), erro: true });
+        }
+        Err(msg)
     }
+}
+
+/// Roda um comando mostrando no terminal (uso de quem chama o motor).
+#[allow(dead_code)]
+pub fn rodar_com_eventos(programa: &str, args: &[&str], cb: Callback) -> Result<String, String> {
+    rodar_ev(programa, args, cb, true)
 }
 
 // ---------- Registro do Windows ----------
@@ -68,23 +111,23 @@ fn valor_backup(v: Valor) -> String {
     }
 }
 
-fn reg_gravar(chave: &str, nome: &str, valor: Valor) -> Result<(), String> {
+fn reg_gravar(chave: &str, nome: &str, valor: Valor, cb: Callback) -> Result<(), String> {
     let (tipo, dado) = match valor {
         Valor::Dword(n) => ("REG_DWORD", n.to_string()),
         Valor::Texto(t) => ("REG_SZ", t.to_string()),
     };
     if nome == "@" {
-        rodar("reg", &["add", chave, "/ve", "/t", tipo, "/d", &dado, "/f"]).map(|_| ())
+        rodar_ev("reg", &["add", chave, "/ve", "/t", tipo, "/d", &dado, "/f"], cb, true).map(|_| ())
     } else {
-        rodar("reg", &["add", chave, "/v", nome, "/t", tipo, "/d", &dado, "/f"]).map(|_| ())
+        rodar_ev("reg", &["add", chave, "/v", nome, "/t", tipo, "/d", &dado, "/f"], cb, true).map(|_| ())
     }
 }
 
-fn reg_apagar(chave: &str, nome: &str) -> Result<(), String> {
+fn reg_apagar(chave: &str, nome: &str, cb: Callback) -> Result<(), String> {
     if nome == "@" {
-        rodar("reg", &["delete", chave, "/ve", "/f"]).map(|_| ())
+        rodar_ev("reg", &["delete", chave, "/ve", "/f"], cb, true).map(|_| ())
     } else {
-        rodar("reg", &["delete", chave, "/v", nome, "/f"]).map(|_| ())
+        rodar_ev("reg", &["delete", chave, "/v", nome, "/f"], cb, true).map(|_| ())
     }
 }
 
@@ -128,6 +171,38 @@ pub fn simular(item: &Item) -> Vec<String> {
                 linhas.push("ação única, sem desfazer".into());
             }
         }
+        Acao::PausarUpdate => {
+            linhas.push(format!("pausaria o Windows Update até {} (35 dias); depois ele volta sozinho", data_iso(35)));
+            linhas.push("ATENÇÃO: nesse período, atualização de segurança também fica esperando".into());
+        }
+        Acao::LimparHistoricos => {
+            for chave in CHAVES_HISTORICO {
+                let n = contar_valores(chave);
+                linhas.push(format!("apagaria o histórico em {chave} ({n} valor(es)), exportando backup .reg antes"));
+            }
+            linhas.push("ganho de desempenho: praticamente nenhum; é organização/privacidade".into());
+        }
+        Acao::RunInvalido => {
+            let mortos = run_invalidos();
+            if mortos.is_empty() {
+                linhas.push("nenhuma entrada da inicialização aponta para arquivo inexistente".into());
+            }
+            for (nome, comando) in mortos {
+                linhas.push(format!("removeria da inicialização: {nome} -> {comando} (arquivo não existe)"));
+            }
+        }
+        Acao::OtimizarDisco => {
+            match tipo_disco_c() {
+                Some(t) if t.eq_ignore_ascii_case("SSD") => {
+                    linhas.push("disco C: detectado como SSD -> rodaria só TRIM: Optimize-Volume -DriveLetter C -ReTrim".into());
+                    linhas.push("SSD nunca é desfragmentado aqui".into());
+                }
+                Some(t) if t.eq_ignore_ascii_case("HDD") => {
+                    linhas.push("disco C: detectado como HD -> rodaria a desfragmentação oficial: defrag C: /U /V".into());
+                }
+                _ => linhas.push("não consegui detectar o tipo do disco C:; ao aplicar, nada roda sem detecção".into()),
+            }
+        }
         Acao::GSettings(schema, chave, valor, _) => {
             let atual = rodar("gsettings", &["get", schema, chave])
                 .unwrap_or_else(|_| "desconhecido".into());
@@ -160,6 +235,10 @@ pub fn aplicado(item: &Item) -> Option<bool> {
             }
         }
         Acao::HibernacaoOff => None,
+        Acao::PausarUpdate => Some(
+            reg_ler(UPDATE_UX, "PauseUpdatesExpiryTime").is_some()
+                || reg_ler(UPDATE_UX, "PauseFeatureUpdatesEndTime").is_some()),
+        Acao::LimparHistoricos | Acao::RunInvalido | Acao::OtimizarDisco => None,
         Acao::Limpeza(_) | Acao::Comando { .. } => None,
         Acao::GSettings(schema, chave, valor, _) => rodar("gsettings", &["get", schema, chave])
             .ok()
@@ -170,6 +249,11 @@ pub fn aplicado(item: &Item) -> Option<bool> {
 // ---------- Aplicar / desfazer ----------
 
 pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
+    let mut vazio = |_: Evento| {};
+    aplicar_com_eventos(item, &mut vazio)
+}
+
+pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, String> {
     if !compativel(item) {
         return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
     }
@@ -197,7 +281,7 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             }
             backup::save(&store)?;
             for v in *valores {
-                reg_gravar(v.chave, v.nome, v.valor)?;
+                reg_gravar(v.chave, v.nome, v.valor, cb)?;
                 feito.push(format!("{} \\ {} = {}", v.chave, v.nome, v.valor.mostrar()));
             }
         }
@@ -207,7 +291,7 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             }
             backup::save(&store)?;
             // SCHEME_MIN = Alto Desempenho
-            rodar("powercfg", &["/setactive", "SCHEME_MIN"])?;
+            rodar_ev("powercfg", &["/setactive", "SCHEME_MIN"], cb, true)?;
             feito.push("plano Alto Desempenho ativado".into());
         }
         Acao::ServicosManual(servicos) => {
@@ -223,26 +307,27 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             }
             backup::save(&store)?;
             for s in existentes {
-                rodar("sc", &["config", s, "start=", "demand"])?;
+                rodar_ev("sc", &["config", s, "start=", "demand"], cb, true)?;
                 feito.push(format!("serviço {s} -> Manual"));
             }
         }
         Acao::HibernacaoOff => {
             store.entry("hibernacao".into()).or_insert("ligada".into());
             backup::save(&store)?;
-            rodar("powercfg", &["/hibernate", "off"])?;
+            rodar_ev("powercfg", &["/hibernate", "off"], cb, true)?;
             feito.push("hibernação desligada".into());
         }
         Acao::Limpeza(pasta) => {
             if *pasta == PastaLimpeza::CacheWindowsUpdate {
-                let _ = rodar("net", &["stop", "wuauserv"]);
+                let _ = rodar_ev("net", &["stop", "wuauserv"], cb, true);
             }
             for dir in pastas_limpeza(*pasta) {
+                cb(Evento::Linha { texto: format!("apagando temporários de {}", dir.display()) });
                 let (n, bytes) = limpar(&dir);
                 feito.push(format!("apagados {n} arquivos ({}) de {}", humano(bytes), dir.display()));
             }
             if *pasta == PastaLimpeza::CacheWindowsUpdate {
-                let _ = rodar("net", &["start", "wuauserv"]);
+                let _ = rodar_ev("net", &["start", "wuauserv"], cb, true);
             }
         }
         Acao::Comando { aplicar, desfazer, rotulo } => {
@@ -252,9 +337,84 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                 backup::save(&store)?;
             }
             for cmd in *aplicar {
-                rodar(cmd[0], &cmd[1..])?;
+                rodar_ev(cmd[0], &cmd[1..], cb, true)?;
             }
             feito.push(format!("executado: {rotulo}"));
+        }
+        Acao::PausarUpdate => {
+            for nome in PAUSA_VALORES {
+                store.entry(format!("reg:{UPDATE_UX}|{nome}")).or_insert_with(|| {
+                    reg_ler(UPDATE_UX, nome).unwrap_or_else(|| "ausente".into())
+                });
+            }
+            backup::save(&store)?;
+            let inicio = data_iso(0);
+            let fim = data_iso(35);
+            for (nome, valor) in [
+                ("PauseFeatureUpdatesStartTime", inicio.as_str()),
+                ("PauseQualityUpdatesStartTime", inicio.as_str()),
+                ("PauseUpdatesStartTime", inicio.as_str()),
+                ("PauseFeatureUpdatesEndTime", fim.as_str()),
+                ("PauseQualityUpdatesEndTime", fim.as_str()),
+                ("PauseUpdatesExpiryTime", fim.as_str()),
+            ] {
+                let v: &'static str = Box::leak(valor.to_string().into_boxed_str());
+                reg_gravar(UPDATE_UX, nome, Valor::Texto(v), cb)?;
+            }
+            feito.push(format!("Windows Update pausado até {fim}; desfazer retoma na hora"));
+        }
+        Acao::LimparHistoricos => {
+            let dir = pasta_backup_registro();
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;
+            for (i, chave) in CHAVES_HISTORICO.iter().enumerate() {
+                if reg_ler(chave, "@").is_none() && contar_valores(chave) == 0 {
+                    continue;
+                }
+                let arquivo = dir.join(format!("historico-{i}.reg"));
+                // Backup exportado ANTES de apagar; se exportar falhar, para.
+                rodar_ev("reg", &["export", chave, &arquivo.to_string_lossy(), "/y"], cb, true)?;
+                store.entry(format!("histreg:{i}"))
+                    .or_insert_with(|| arquivo.to_string_lossy().to_string());
+            }
+            backup::save(&store)?;
+            for chave in CHAVES_HISTORICO {
+                if contar_valores(chave) > 0 {
+                    let _ = rodar_ev("reg", &["delete", chave, "/va", "/f"], cb, true);
+                    feito.push(format!("histórico limpo: {chave}"));
+                }
+            }
+            if feito.is_empty() {
+                feito.push("nenhum histórico para limpar".into());
+            }
+        }
+        Acao::RunInvalido => {
+            let mortos = run_invalidos();
+            for (nome, comando) in &mortos {
+                store.entry(format!("startup:{nome}")).or_insert_with(|| comando.clone());
+            }
+            backup::save(&store)?;
+            for (nome, _) in &mortos {
+                reg_apagar(RUN_KEY, nome, cb)?;
+                feito.push(format!("removido da inicialização (arquivo não existia): {nome}"));
+            }
+            if feito.is_empty() {
+                feito.push("nenhuma entrada morta na inicialização".into());
+            }
+        }
+        Acao::OtimizarDisco => {
+            match tipo_disco_c().as_deref() {
+                Some(t) if t.eq_ignore_ascii_case("SSD") => {
+                    rodar_ev("powershell", &["-NoProfile", "-Command",
+                        "Optimize-Volume -DriveLetter C -ReTrim -Verbose"], cb, true)?;
+                    feito.push("SSD: TRIM (retrim) executado no C:; desfragmentação não foi usada".into());
+                }
+                Some(t) if t.eq_ignore_ascii_case("HDD") => {
+                    rodar_ev("defrag", &["C:", "/U", "/V"], cb, true)?;
+                    feito.push("HD: desfragmentação oficial concluída no C:".into());
+                }
+                _ => return Err("não consegui detectar se o C: é SSD ou HD; nada foi executado".into()),
+            }
         }
         Acao::GSettings(schema, chave, valor, _) => {
             if let Ok(atual) = rodar("gsettings", &["get", schema, chave]) {
@@ -263,7 +423,7 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                     .or_insert_with(|| atual.trim().trim_matches('\'').to_string());
             }
             backup::save(&store)?;
-            rodar("gsettings", &["set", schema, chave, valor])?;
+            rodar_ev("gsettings", &["set", schema, chave, valor], cb, true)?;
             feito.push(format!("{schema} {chave} = {valor}"));
         }
     }
@@ -286,12 +446,22 @@ pub fn tem_backup(item: &Item) -> bool {
         Acao::Limpeza(_) => false,
         Acao::Comando { desfazer, .. } => !desfazer.is_empty()
             && store.contains_key(&format!("cmd:{}", item.id)),
+        Acao::PausarUpdate => PAUSA_VALORES.iter()
+            .any(|n| store.contains_key(&format!("reg:{UPDATE_UX}|{n}"))),
+        Acao::LimparHistoricos => store.keys().any(|k| k.starts_with("histreg:")),
+        Acao::RunInvalido => store.keys().any(|k| k.starts_with("startup:")),
+        Acao::OtimizarDisco => false,
         Acao::GSettings(schema, chave, _, _) =>
             store.contains_key(&format!("gset:{schema}|{chave}")),
     }
 }
 
 pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
+    let mut vazio = |_: Evento| {};
+    desfazer_com_eventos(item, &mut vazio)
+}
+
+pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, String> {
     if !compativel(item) {
         return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
     }
@@ -307,7 +477,7 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                 match store.get(&chave_backup).map(|v| v.as_str()) {
                     Some("ausente") => {
                         if reg_ler(v.chave, v.nome).is_some() {
-                            reg_apagar(v.chave, v.nome)?;
+                            reg_apagar(v.chave, v.nome, cb)?;
                         }
                         store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} removido (volta ao padrão)", v.chave, v.nome));
@@ -315,13 +485,13 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                     Some(valor) => {
                         if let Some(n) = valor.strip_prefix("dword:") {
                             let n: u32 = n.parse().unwrap_or(0);
-                            reg_gravar(v.chave, v.nome, Valor::Dword(n))?;
+                            reg_gravar(v.chave, v.nome, Valor::Dword(n), cb)?;
                         } else {
                             let t = valor.strip_prefix("texto:").unwrap_or(valor);
                             // Texto original guardado no backup: vaza para 'static
                             // de propósito, é um valor só por desfazer.
                             let t: &'static str = Box::leak(t.to_string().into_boxed_str());
-                            reg_gravar(v.chave, v.nome, Valor::Texto(t))?;
+                            reg_gravar(v.chave, v.nome, Valor::Texto(t), cb)?;
                         }
                         store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} restaurado (original)", v.chave, v.nome));
@@ -332,7 +502,7 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
         }
         Acao::PlanoAltoDesempenho => match store.get("powerplan").cloned() {
             Some(guid) => {
-                rodar("powercfg", &["/setactive", &guid])?;
+                rodar_ev("powercfg", &["/setactive", &guid], cb, true)?;
                 store.remove("powerplan");
                 feito.push("plano de energia original restaurado".into());
             }
@@ -348,7 +518,7 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                     } else {
                         "demand"
                     };
-                    rodar("sc", &["config", s, "start=", modo])?;
+                    rodar_ev("sc", &["config", s, "start=", modo], cb, true)?;
                     store.remove(&format!("svc:{s}"));
                     feito.push(format!("serviço {s} -> {modo} (original)"));
                 }
@@ -358,7 +528,7 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
             }
         }
         Acao::HibernacaoOff => {
-            rodar("powercfg", &["/hibernate", "on"])?;
+            rodar_ev("powercfg", &["/hibernate", "on"], cb, true)?;
             store.remove("hibernacao");
             feito.push("hibernação religada".into());
         }
@@ -370,16 +540,56 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                 feito.push(format!("'{rotulo}' é ação única, sem desfazer"));
             } else {
                 for cmd in *desfazer {
-                    rodar(cmd[0], &cmd[1..])?;
+                    rodar_ev(cmd[0], &cmd[1..], cb, true)?;
                 }
                 store.remove(&format!("cmd:{}", item.id));
                 feito.push(format!("desfeito: {rotulo}"));
             }
         }
+        Acao::PausarUpdate => {
+            for nome in PAUSA_VALORES {
+                let chave_backup = format!("reg:{UPDATE_UX}|{nome}");
+                match store.get(&chave_backup).cloned() {
+                    Some(v) if v != "ausente" => {
+                        let t = v.strip_prefix("texto:").unwrap_or(&v).to_string();
+                        let t: &'static str = Box::leak(t.into_boxed_str());
+                        reg_gravar(UPDATE_UX, nome, Valor::Texto(t), cb)?;
+                    }
+                    Some(_) => {
+                        if reg_ler(UPDATE_UX, nome).is_some() {
+                            reg_apagar(UPDATE_UX, nome, cb)?;
+                        }
+                    }
+                    None => {}
+                }
+                store.remove(&chave_backup);
+            }
+            feito.push("pausa removida: Windows Update retomado".into());
+        }
+        Acao::LimparHistoricos => {
+            let chaves: Vec<String> = store.keys()
+                .filter(|k| k.starts_with("histreg:")).cloned().collect();
+            for chave in chaves {
+                if let Some(arquivo) = store.get(&chave).cloned() {
+                    rodar_ev("reg", &["import", &arquivo], cb, true)?;
+                    store.remove(&chave);
+                    feito.push(format!("histórico restaurado de {arquivo}"));
+                }
+            }
+            if feito.is_empty() {
+                feito.push("sem backup de histórico, nada a desfazer".into());
+            }
+        }
+        Acao::RunInvalido => {
+            feito.push("entradas removidas ficam no backup; reative em Configuração ou com 'inicializacao ativar <nome>'".into());
+        }
+        Acao::OtimizarDisco => {
+            feito.push("otimização de disco é manutenção, sem desfazer".into());
+        }
         Acao::GSettings(schema, chave, _, _padrao) => {
             match store.get(&format!("gset:{schema}|{chave}")).cloned() {
                 Some(valor) => {
-                    rodar("gsettings", &["set", schema, chave, &valor])?;
+                    rodar_ev("gsettings", &["set", schema, chave, &valor], cb, true)?;
                     store.remove(&format!("gset:{schema}|{chave}"));
                     feito.push(format!("{schema} {chave} = {valor} (original)"));
                 }
@@ -550,13 +760,18 @@ pub fn humano(bytes: u64) -> String {
 // ---------- Extras Windows: ponto de restauração, inicialização, debloat ----------
 
 pub fn criar_ponto_restauracao() -> Result<String, String> {
+    let mut vazio = |_: Evento| {};
+    criar_ponto_restauracao_com_eventos(&mut vazio)
+}
+
+pub fn criar_ponto_restauracao_com_eventos(cb: Callback) -> Result<String, String> {
     if sistema_atual() != Sistema::Windows {
         return Err("ponto de restauração é recurso do Windows".into());
     }
-    rodar("powershell", &[
+    rodar_ev("powershell", &[
         "-NoProfile", "-Command",
         "Checkpoint-Computer -Description 'BananaOptimizer' -RestorePointType MODIFY_SETTINGS",
-    ])?;
+    ], cb, true)?;
     Ok("ponto de restauração 'BananaOptimizer' criado".into())
 }
 
@@ -607,6 +822,11 @@ fn nome_autostart_valido(nome: &str) -> bool {
 }
 
 pub fn inicializacao_desativar(nome: &str) -> Result<String, String> {
+    let mut vazio = |_: Evento| {};
+    inicializacao_desativar_com_eventos(nome, &mut vazio)
+}
+
+pub fn inicializacao_desativar_com_eventos(nome: &str, cb: Callback) -> Result<String, String> {
     if sistema_atual() != Sistema::Windows && !nome_autostart_valido(nome) {
         return Err(format!("nome inválido: {nome}"));
     }
@@ -617,7 +837,7 @@ pub fn inicializacao_desativar(nome: &str) -> Result<String, String> {
             .ok_or_else(|| format!("'{nome}' não está na inicialização"))?;
         store.insert(format!("startup:{nome}"), comando.clone());
         backup::save(&store)?;
-        reg_apagar(RUN_KEY, nome)?;
+        reg_apagar(RUN_KEY, nome, cb)?;
         Ok(format!("'{nome}' não inicia mais com o Windows (desfazer: inicializacao ativar \"{nome}\")"))
     } else {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -675,16 +895,21 @@ pub fn debloat_instalados() -> Result<Vec<(&'static str, &'static str)>, String>
 }
 
 pub fn debloat_remover(pacote: &str) -> Result<String, String> {
+    let mut vazio = |_: Evento| {};
+    debloat_remover_com_eventos(pacote, &mut vazio)
+}
+
+pub fn debloat_remover_com_eventos(pacote: &str, cb: Callback) -> Result<String, String> {
     if !crate::catalog::BLOAT.iter().any(|(p, _)| *p == pacote) {
         return Err(format!("'{pacote}' não está na lista segura de debloat; não removo fora dela"));
     }
     if !debloat_instalados()?.iter().any(|(p, _)| *p == pacote) {
         return Err(format!("{pacote} não está instalado; nada removido"));
     }
-    rodar("powershell", &[
+    rodar_ev("powershell", &[
         "-NoProfile", "-Command",
         &format!("Get-AppxPackage -Name '{pacote}' | Remove-AppxPackage"),
-    ])?;
+    ], cb, true)?;
     if debloat_instalados()?.iter().any(|(p, _)| *p == pacote) {
         return Err(format!("{pacote} continua instalado; a remoção não foi concluída"));
     }
@@ -754,4 +979,135 @@ pub fn info_sistema() -> (String, String, String) {
             .unwrap_or_else(|_| "disco desconhecido".into());
         (so, mem, disco)
     }
+}
+
+
+// ---------- Pausa do Update, históricos, Run inválido, disco ----------
+
+const UPDATE_UX: &str = r"HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
+const PAUSA_VALORES: &[&str] = &[
+    "PauseFeatureUpdatesStartTime", "PauseQualityUpdatesStartTime",
+    "PauseUpdatesStartTime", "PauseFeatureUpdatesEndTime",
+    "PauseQualityUpdatesEndTime", "PauseUpdatesExpiryTime",
+];
+
+/// Só históricos conhecidos e seguros. Nada estrutural, nada de CLSID.
+const CHAVES_HISTORICO: &[&str] = &[
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\RecentDocs",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\WordWheelQuery",
+];
+
+fn pasta_backup_registro() -> PathBuf {
+    backup::backup_path()
+        .parent()
+        .map(|d| d.join("banana-backup-registro"))
+        .unwrap_or_else(|| PathBuf::from("banana-backup-registro"))
+}
+
+fn contar_valores(chave: &str) -> usize {
+    match rodar("reg", &["query", chave]) {
+        Ok(out) => out.lines()
+            .filter(|l| l.contains("REG_"))
+            .count(),
+        Err(_) => 0,
+    }
+}
+
+/// Entradas do Run do usuário cujo executável não existe mais.
+/// Caminho com variável de ambiente ou sem caminho claro NÃO entra:
+/// na dúvida, não remove.
+pub fn run_invalidos() -> Vec<(String, String)> {
+    let mut mortos = Vec::new();
+    if sistema_atual() != Sistema::Windows {
+        return mortos;
+    }
+    if let Ok(lista) = inicializacao_listar() {
+        for (nome, comando) in lista {
+            if let Some(exe) = extrair_exe(&comando) {
+                if !exe.contains('%') && !Path::new(&exe).exists() {
+                    mortos.push((nome, comando));
+                }
+            }
+        }
+    }
+    mortos
+}
+
+fn extrair_exe(comando: &str) -> Option<String> {
+    let c = comando.trim();
+    if let Some(resto) = c.strip_prefix('"') {
+        let fim = resto.find('"')?;
+        return Some(resto[..fim].to_string());
+    }
+    // Sem aspas: só aceita caminho absoluto terminando em .exe/.bat/.cmd
+    let minusculo = c.to_lowercase();
+    for ext in [".exe", ".bat", ".cmd"] {
+        if let Some(pos) = minusculo.find(ext) {
+            let caminho = &c[..pos + ext.len()];
+            if caminho.len() > 2 && caminho.as_bytes().get(1) == Some(&b':') {
+                return Some(caminho.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Tipo do disco do volume C: pelo caminho oficial ("SSD"/"HDD"/outro).
+pub fn tipo_disco_c() -> Option<String> {
+    if sistema_atual() != Sistema::Windows {
+        return None;
+    }
+    let out = rodar("powershell", &["-NoProfile", "-Command",
+        "(Get-Partition -DriveLetter C | Get-Disk | Get-PhysicalDisk).MediaType"]).ok()?;
+    let tipo = out.trim().lines().next()?.trim().to_string();
+    if tipo.is_empty() { None } else { Some(tipo) }
+}
+
+/// Data UTC em ISO 8601 (formato que a pausa do Update grava), daqui a
+/// `dias`. Sem dependência: dias desde a época -> data civil.
+pub fn data_iso(dias: i64) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + dias * 86_400;
+    let (dias_epoca, resto) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let (h, m, seg) = (resto / 3600, (resto % 3600) / 60, resto % 60);
+    // Algoritmo civil de Howard Hinnant.
+    let z = dias_epoca + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let ano = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let dia = doy - (153 * mp + 2) / 5 + 1;
+    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
+    let ano = if mes <= 2 { ano + 1 } else { ano };
+    format!("{ano:04}-{mes:02}-{dia:02}T{h:02}:{m:02}:{seg:02}Z")
+}
+
+// ---------- Instaladores via winget (oficial Microsoft) ----------
+
+pub fn winget_disponivel() -> bool {
+    sistema_atual() == Sistema::Windows
+        && rodar("winget", &["--version"]).is_ok()
+}
+
+/// Saída bruta de `winget list` para detectar já instalado por id.
+pub fn winget_listar() -> Result<String, String> {
+    rodar("winget", &["list", "--accept-source-agreements"])
+}
+
+pub fn winget_instalar(id: &str, cb: Callback) -> Result<String, String> {
+    if !crate::catalog::INSTALADORES.iter().any(|i| i.id == id) {
+        return Err(format!("'{id}' não está no catálogo de instaladores; não instalo fora dele"));
+    }
+    rodar_ev("winget", &[
+        "install", "--id", id, "-e", "--silent",
+        "--accept-package-agreements", "--accept-source-agreements",
+    ], cb, true)?;
+    Ok(format!("{id} instalado pelo winget"))
 }

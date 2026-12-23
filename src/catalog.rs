@@ -80,6 +80,19 @@ pub enum Acao {
     Limpeza(PastaLimpeza),
     /// gsettings: schema, chave, valor ao aplicar, valor ao desfazer.
     GSettings(&'static str, &'static str, &'static str, &'static str),
+    /// Pausa o Windows Update por prazo (valores de pausa suportados em
+    /// HKLM\...\WindowsUpdate\UX\Settings). Desfazer retoma na hora.
+    PausarUpdate,
+    /// Limpeza estreita de históricos/MRU conhecidos, com exportação .reg
+    /// de backup antes e restauração no desfazer. Não é "limpador de
+    /// registro" genérico: só chaves de histórico listadas no motor.
+    LimparHistoricos,
+    /// Remove da inicialização (Run do usuário) só entradas cujo arquivo
+    /// não existe mais, com backup do comando original.
+    RunInvalido,
+    /// Otimização oficial do disco C:: SSD recebe só TRIM (retrim),
+    /// HD recebe desfragmentação. Tipo desconhecido = não roda.
+    OtimizarDisco,
     /// Comandos do próprio sistema. Desfazer vazio = ação única sem desfazer.
     Comando {
         aplicar: &'static [&'static [&'static str]],
@@ -91,7 +104,7 @@ pub enum Acao {
 impl Acao {
     pub fn tem_desfazer(&self) -> bool {
         match self {
-            Acao::Limpeza(_) => false,
+            Acao::Limpeza(_) | Acao::OtimizarDisco => false,
             Acao::Comando { desfazer, .. } => !desfazer.is_empty(),
             _ => true,
         }
@@ -281,6 +294,17 @@ static EDGE_SEGUNDO_PLANO: &[RegVal] = &[
     rv(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 0),
     rv(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 0),
 ];
+
+static UPDATE_AUTO_OFF: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate", 1),
+];
+static LOJA_PAUSAR: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\WindowsStore", "AutoDownload", 2),
+];
+static LOJA_DESATIVAR: &[RegVal] = &[
+    rv(r"HKLM\SOFTWARE\Policies\Microsoft\WindowsStore", "RemoveWindowsStore", 1),
+];
+static DOSVC: &[&str] = &["DoSvc"];
 
 macro_rules! item {
     ($id:expr, $nome:expr, $cat:expr, $risco:expr, $admin:expr, $reiniciar:expr,
@@ -607,6 +631,84 @@ pub static CATALOGO: &[Item] = &[
             aplicar: &[&["DISM", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]],
             desfazer: &[], rotulo: "DISM /StartComponentCleanup",
         }),
+
+    // ================= Atualizações (pausar, não quebrar) =================
+    item!("pausar-windows-update", "Pausar o Windows Update por 35 dias", "Atualizações", Moderado, true, false,
+        "Usa a pausa suportada do próprio Windows Update (os mesmos valores que a tela de Configurações grava) com prazo de 35 dias. Depois do prazo o Windows volta a atualizar sozinho. Desfazer retoma na hora.",
+        "controle sobre quando atualizar, sem quebrar o Update", "ATENÇÃO: pausar atrasa atualização de segurança. Não deixe pausado por tempo indeterminado: se pausar, anote para retomar. Precisa administrador. Fora de todos os presets de propósito.",
+        Acao::PausarUpdate),
+    item!("desativar-windows-update", "Desativar a atualização automática do Windows Update", "Atualizações", Moderado, true, false,
+        "Política oficial NoAutoUpdate: o Windows para de baixar e instalar atualização sozinho. A busca manual em Configurações continua existindo e o serviço não é desativado à força.",
+        "nenhuma atualização automática surpresa", "ATENÇÃO GRANDE: sem atualização automática, correções de segurança não chegam até você buscar manualmente. Use só se você realmente confere updates por conta própria. Precisa administrador. Fora de todos os presets.",
+        Acao::Registro(UPDATE_AUTO_OFF)),
+    item!("pausar-loja", "Pausar atualizações automáticas da Microsoft Store", "Atualizações", Moderado, true, false,
+        "Política oficial da Loja (AutoDownload desligado): apps instalados continuam funcionando e a Loja continua abrindo; só para o download/instalação automática de atualização de app.",
+        "app não atualiza sozinho no meio do uso", "Apps da Loja param de receber correção até você atualizar manualmente ou desfazer. Precisa administrador. Fora de todos os presets.",
+        Acao::Registro(LOJA_PAUSAR)),
+    item!("desativar-loja", "Desativar a Microsoft Store (política oficial)", "Atualizações", Moderado, true, false,
+        "Política RemoveWindowsStore: a Loja para de abrir. Nenhum app é removido e aplicativo instalado continua funcionando; o que para é instalar/atualizar pela Loja.",
+        "Loja fora do caminho", "Sem Loja, app que veio dela não atualiza por ela e instalar app novo da Loja fica impossível até desfazer. Precisa administrador. Fora de todos os presets.",
+        Acao::Registro(LOJA_DESATIVAR)),
+    // ================= Registro: só o estreito e seguro =================
+    item!("registro-historicos", "Limpar históricos do Explorer (MRU), com backup", "Correções", Seguro, false, false,
+        "Apaga só históricos conhecidos e seguros: documentos recentes (RecentDocs), comandos do Executar (RunMRU), caminhos digitados (TypedPaths) e buscas recentes. Antes de apagar, exporta cada chave para arquivo .reg de backup ao lado do programa; desfazer importa de volta.",
+        "organização e privacidade. Ganho de desempenho: praticamente nenhum — quem promete acelerar o PC limpando registro está vendendo mito", "Você perde os atalhos de recentes/executar até usar de novo. Não apaga chave de programa, não mexe em CLSID nem em nada estrutural.",
+        Acao::LimparHistoricos),
+    item!("registro-run-invalido", "Remover inicialização apontando para arquivo que não existe", "Correções", Seguro, false, false,
+        "Confere cada programa da inicialização do usuário (chave Run) e remove só a entrada cujo arquivo não existe mais no disco — resto de programa desinstalado. O comando original vai para o backup e desfazer restaura.",
+        "inicialização sem entrada morta. Desempenho: quase nenhum, é faxina honesta", "Se o arquivo estiver num disco removível desligado agora, ele parece inexistente: confira a simulação antes de aplicar.",
+        Acao::RunInvalido),
+    // ================= Disco =================
+    item!("disco-otimizar", "Otimizar o disco C: do jeito certo (SSD = TRIM, HD = desfragmentar)", "Energia", Moderado, true, false,
+        "Detecta o tipo do disco pelo caminho oficial. SSD recebe só TRIM/retrim (Optimize-Volume -ReTrim): SSD nunca é desfragmentado aqui. HD recebe a desfragmentação oficial do Windows (defrag). Se o tipo não for detectado, nada roda.",
+        "manutenção oficial adequada ao tipo de disco", "Moderado: precisa administrador e pode demorar em HD cheio. Sem desfazer (é manutenção, não ajuste). Feche programas pesados antes.",
+        Acao::OtimizarDisco),
+    // ================= Serviços/tarefas pesados =================
+    item!("servico-dosvc", "Entrega de atualizações (DoSvc) em Manual", "Serviços", Moderado, true, false,
+        "O serviço de Otimização de Entrega em Manual: só sobe quando o Windows Update ou a Loja pedirem, em vez de ficar residente.",
+        "um serviço residente a menos", "Moderado: precisa administrador. Download de update continua funcionando; pode demorar um instante a mais para começar.",
+        Acao::ServicosManual(DOSVC)),
+    item!("tarefas-pesadas", "Desligar tarefas agendadas pesadas de diagnóstico", "Serviços", Moderado, true, false,
+        "Desliga três tarefas que causam pico de disco/CPU do nada: relatório de erros agendado (QueueReporting), coletor de diagnóstico de disco e diagnóstico de eficiência de energia (AnalyzeSystem). Desfazer religa as três.",
+        "menos pico aleatório de disco/CPU", "Moderado: precisa administrador. Você perde esses relatórios automáticos de diagnóstico.",
+        Acao::Comando {
+            aplicar: &[
+                &["powershell", "-NoProfile", "-Command", "Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Error Reporting\\' -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\DiskDiagnostic\\' -TaskName 'Microsoft-Windows-DiskDiagnosticDataCollector' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Power Efficiency Diagnostics\\' -TaskName 'AnalyzeSystem' -ErrorAction SilentlyContinue | Out-Null; $restantes = @((Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Error Reporting\\' -TaskName 'QueueReporting' -ErrorAction SilentlyContinue), (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\DiskDiagnostic\\' -TaskName 'Microsoft-Windows-DiskDiagnosticDataCollector' -ErrorAction SilentlyContinue), (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Power Efficiency Diagnostics\\' -TaskName 'AnalyzeSystem' -ErrorAction SilentlyContinue)) | Where-Object { $_ -and $_.State -ne 'Disabled' }; if ($restantes.Count -gt 0) { Write-Error 'alguma tarefa continuou ativa (precisa administrador?)'; exit 1 }"],
+            ],
+            desfazer: &[
+                &["powershell", "-NoProfile", "-Command", "Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Error Reporting\\' -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\DiskDiagnostic\\' -TaskName 'Microsoft-Windows-DiskDiagnosticDataCollector' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Power Efficiency Diagnostics\\' -TaskName 'AnalyzeSystem' -ErrorAction SilentlyContinue | Out-Null"],
+            ],
+            rotulo: "Disable-ScheduledTask (diagnóstico pesado)",
+        }),
+    // ================= Correções oficiais =================
+    item!("correcao-sfc", "Verificar arquivos do sistema (SFC oficial)", "Correções", Moderado, true, false,
+        "Roda o System File Checker da Microsoft (sfc /scannow), que confere e repara arquivo protegido do Windows corrompido. É o reparo oficial, sem script de terceiro.",
+        "corrige arquivo de sistema corrompido", "Moderado: precisa administrador e pode demorar vários minutos. Sem desfazer (reparo).",
+        Acao::Comando {
+            aplicar: &[&["sfc", "/scannow"]],
+            desfazer: &[], rotulo: "sfc /scannow",
+        }),
+    item!("correcao-dism", "Reparar imagem do Windows (DISM oficial)", "Correções", Moderado, true, false,
+        "Roda DISM /Online /Cleanup-Image /RestoreHealth, o reparo oficial da imagem do Windows. Use quando o SFC não resolve ou o Update falha por componente corrompido.",
+        "repara a base que o SFC e o Update usam", "Moderado: precisa administrador, pode baixar arquivo da Microsoft e demorar. Sem desfazer (reparo).",
+        Acao::Comando {
+            aplicar: &[&["DISM", "/Online", "/Cleanup-Image", "/RestoreHealth"]],
+            desfazer: &[], rotulo: "DISM /RestoreHealth",
+        }),
+    item!("correcao-loja", "Redefinir cache da Microsoft Store (wsreset oficial)", "Correções", Seguro, false, false,
+        "Roda o wsreset.exe da Microsoft: limpa o cache da Loja sem remover nenhum app instalado. Corrige Loja que não abre ou não baixa.",
+        "Loja volta a abrir/baixar", "A Loja abre sozinha ao terminar. Sem desfazer (só cache).",
+        Acao::Comando {
+            aplicar: &[&["wsreset.exe"]],
+            desfazer: &[], rotulo: "wsreset.exe",
+        }),
+    item!("correcao-rede", "Redefinir pilha de rede (Winsock/IP oficiais)", "Correções", Moderado, true, true,
+        "Roda netsh winsock reset e netsh int ip reset, os comandos oficiais para rede quebrada após VPN/antivírus/malware. Só use se a rede está com problema de verdade.",
+        "corrige rede quebrada por filtro antigo", "Moderado: precisa administrador e REINICIAR. VPN e filtro de rede podem precisar reinstalar. Sem desfazer.",
+        Acao::Comando {
+            aplicar: &[&["netsh", "winsock", "reset"], &["netsh", "int", "ip", "reset"]],
+            desfazer: &[], rotulo: "netsh winsock reset + netsh int ip reset",
+        }),
     // ================= Linux =================
     item_linux!("linux-sem-animacoes", "Desligar animações do GNOME", "Linux", Seguro,
         "Desliga as animações da interface do GNOME. Em hardware antigo a sensação de resposta melhora na hora.",
@@ -661,38 +763,151 @@ pub fn buscar(id: &str) -> Option<&'static Item> {
     CATALOGO.iter().find(|i| i.id == id)
 }
 
-pub fn categorias() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = Vec::new();
-    for item in CATALOGO {
-        if !v.contains(&item.categoria) {
-            v.push(item.categoria);
-        }
-    }
-    v
+/// Preset em duas camadas: núcleo só com item Seguro (pré-marcado na
+/// simulação) e extras Moderado que NUNCA vêm pré-marcados — entram um a
+/// um, com aviso, só se a pessoa quiser. Limpeza (sem desfazer), debloat,
+/// ação única, item de gosto e pausar/desativar Update/Loja ficam fora.
+pub struct Preset {
+    pub id: &'static str,
+    pub nome: &'static str,
+    pub promessa: &'static str,
+    pub para_quem: &'static str,
+    pub nucleo: &'static [&'static str],
+    pub extras: &'static [&'static str],
 }
 
-/// Presets: só itens seguros, revisáveis um a um na simulação.
-pub fn preset(nome: &str) -> Option<Vec<&'static Item>> {
-    let ids: &[&str] = match nome {
-        "essencial" => &[
-            "sem-sugestoes", "privacidade-basica", "mostrar-extensoes", "sem-widgets",
-            "sem-copilot", "sem-destaques-busca", "sem-notif-sync", "area-transferencia",
-            "sem-apps-promovidos", "edge-sem-segundo-plano", "linux-sem-animacoes", "linux-modo-escuro", "linux-fstrim",
-        ],
-        "gamer" => &[
-            "sem-sugestoes", "game-mode", "sem-game-dvr", "mouse-sem-aceleracao",
-            "plano-alto-desempenho", "menus-rapidos", "sem-teclas-adesivas",
-            "sem-atraso-inicializacao", "linux-mouse-flat", "linux-sem-animacoes",
-        ],
-        "privacidade" => &[
-            "privacidade-basica", "telemetria-minima", "sem-sugestoes", "sem-p2p-update",
-            "historico-atividade", "digitacao-privacidade", "sem-feedback",
-            "idioma-sites", "busca-sem-web", "sem-recentes", "sem-recall", "sem-apps-promovidos", "linux-sem-busca-externa",
-        ],
-        _ => return None,
-    };
-    Some(ids.iter().filter_map(|id| buscar(id)).collect())
+pub static PRESETS: &[Preset] = &[
+    Preset {
+        id: "essencial", nome: "Essencial",
+        promessa: "Menos anúncio, menos ruído e barra limpa, sem mudar como você usa o PC.",
+        para_quem: "Para qualquer PC Windows ou Linux, logo depois de instalar.",
+        nucleo: &["sem-sugestoes", "sem-copilot", "sem-destaques-busca", "sem-widgets",
+            "sem-notif-sync", "sem-feedback", "privacidade-basica", "mostrar-extensoes",
+            "area-transferencia", "sem-apps-promovidos", "edge-sem-segundo-plano",
+            "linux-fstrim", "linux-sem-busca-externa"],
+        extras: &[],
+    },
+    Preset {
+        id: "pc-fraco", nome: "PC fraco",
+        promessa: "Interface mais seca e menos processo residente. Não transforma PC fraco em PC novo.",
+        para_quem: "Para hardware antigo, pouca RAM ou disco lento.",
+        nucleo: &["efeitos-visuais", "menus-rapidos", "sem-widgets", "sem-destaques-busca",
+            "sem-sugestoes", "sem-copilot", "sem-notif-sync", "edge-sem-segundo-plano",
+            "sem-apps-promovidos", "busca-sem-web", "sem-game-dvr", "game-mode",
+            "mostrar-extensoes", "linux-sem-animacoes", "linux-fstrim"],
+        extras: &["apps-segundo-plano", "servico-sysmain", "servico-busca",
+            "servicos-xbox-fax-mapas", "hibernacao-off"],
+    },
+    Preset {
+        id: "gamer", nome: "Gamer",
+        promessa: "Menos interrupção e menos gravação em segundo plano durante a partida. Não promete FPS.",
+        para_quem: "Para quem joga neste PC e quer mira consistente.",
+        nucleo: &["game-mode", "sem-game-dvr", "mouse-sem-aceleracao", "plano-alto-desempenho",
+            "sem-teclas-adesivas", "menus-rapidos", "sem-atraso-inicializacao",
+            "finalizar-tarefa-barra", "sem-sugestoes", "sem-copilot", "sem-widgets",
+            "edge-sem-segundo-plano", "linux-mouse-flat", "linux-sem-animacoes"],
+        extras: &["tela-cheia-classica", "hags", "power-throttling-off", "apps-segundo-plano"],
+    },
+    Preset {
+        id: "trabalho", nome: "Trabalho",
+        promessa: "Foco e atalho funcionando, sem quebrar reunião, e-mail nem busca.",
+        para_quem: "Para PC de trabalho/estudo usado o dia todo.",
+        // edge-sem-segundo-plano é Seguro: fica no núcleo, não nos extras.
+        nucleo: &["sem-sugestoes", "sem-destaques-busca", "sem-widgets", "sem-notif-sync",
+            "busca-sem-web", "area-transferencia", "explorer-este-pc", "finalizar-tarefa-barra",
+            "mostrar-extensoes", "numlock", "caminhos-longos", "privacidade-basica",
+            "edge-sem-segundo-plano", "linux-sem-busca-externa", "linux-fstrim"],
+        extras: &["menu-classico"],
+    },
+    Preset {
+        id: "notebook", nome: "Notebook",
+        promessa: "Menos processo e ruído acordando a máquina. Não promete horas a mais de bateria.",
+        para_quem: "Para notebook usado fora da tomada. Sem plano de alto desempenho, de propósito.",
+        nucleo: &["sem-sugestoes", "sem-copilot", "sem-widgets", "sem-destaques-busca",
+            "sem-notif-sync", "sem-feedback", "edge-sem-segundo-plano", "sem-apps-promovidos",
+            "sem-transparencia", "sem-game-dvr", "sem-p2p-update", "privacidade-basica",
+            "mostrar-extensoes", "area-transferencia", "linux-sem-animacoes", "linux-fstrim"],
+        // efeitos-visuais ficou fora: é Seguro (não pode ser extra) e
+        // conflita com sem-transparencia do núcleo.
+        extras: &["apps-segundo-plano"],
+    },
+    Preset {
+        id: "privacidade", nome: "Privacidade máxima",
+        promessa: "O mínimo de coleta que o Windows permite, sem prometer anonimato.",
+        para_quem: "Para quem quer reduzir rastreio ao máximo suportado.",
+        nucleo: &["privacidade-basica", "telemetria-minima", "historico-atividade",
+            "digitacao-privacidade", "idioma-sites", "sem-feedback", "sem-sugestoes",
+            "sem-apps-promovidos", "sem-copilot", "sem-recall", "sem-destaques-busca",
+            "busca-sem-web", "sem-recentes", "sem-p2p-update", "linux-sem-busca-externa"],
+        extras: &["servico-telemetria", "tarefas-telemetria", "sem-llmnr", "sem-localizacao"],
+    },
+];
+
+pub fn preset_def(nome: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|p| p.id == nome)
 }
+
+/// Núcleo do preset (compatível com a CLI: aplicar preset nunca inclui
+/// extra moderado sem a pessoa escolher um a um na interface).
+pub fn preset(nome: &str) -> Option<Vec<&'static Item>> {
+    let def = preset_def(nome)?;
+    Some(def.nucleo.iter().filter_map(|id| buscar(id)).collect())
+}
+
+/// Instaladores pós-formatação: só pacote oficial do winget (gerenciador
+/// da Microsoft) e fonte oficial declarada. Nenhum executável embutido,
+/// nenhum download de site duvidoso, nenhum driver genérico.
+pub struct Instalador {
+    /// Id oficial do pacote no winget.
+    pub id: &'static str,
+    pub nome: &'static str,
+    pub grupo: &'static str,
+    pub serve: &'static str,
+    /// Site oficial do programa (não é link de download direto).
+    pub fonte: &'static str,
+    pub pos_formatacao: bool,
+}
+
+pub static INSTALADORES: &[Instalador] = &[
+    Instalador { id: "Google.Chrome", nome: "Google Chrome", grupo: "Navegadores",
+        serve: "Navegador do Google.", fonte: "https://www.google.com/chrome/", pos_formatacao: false },
+    Instalador { id: "Mozilla.Firefox", nome: "Mozilla Firefox", grupo: "Navegadores",
+        serve: "Navegador livre da Mozilla.", fonte: "https://www.mozilla.org/firefox/", pos_formatacao: true },
+    Instalador { id: "Brave.Brave", nome: "Brave", grupo: "Navegadores",
+        serve: "Navegador com bloqueio de rastreio embutido.", fonte: "https://brave.com/", pos_formatacao: false },
+    Instalador { id: "Discord.Discord", nome: "Discord", grupo: "Comunicação",
+        serve: "Voz e texto para jogar e conversar.", fonte: "https://discord.com/", pos_formatacao: false },
+    Instalador { id: "Telegram.TelegramDesktop", nome: "Telegram", grupo: "Comunicação",
+        serve: "Mensagens no PC sincronizadas com o celular.", fonte: "https://telegram.org/", pos_formatacao: false },
+    Instalador { id: "Zoom.Zoom", nome: "Zoom", grupo: "Comunicação",
+        serve: "Reunião por vídeo.", fonte: "https://zoom.us/", pos_formatacao: false },
+    Instalador { id: "VideoLAN.VLC", nome: "VLC", grupo: "Mídia",
+        serve: "Toca praticamente qualquer vídeo e áudio.", fonte: "https://www.videolan.org/vlc/", pos_formatacao: true },
+    Instalador { id: "Spotify.Spotify", nome: "Spotify", grupo: "Mídia",
+        serve: "Música por streaming.", fonte: "https://www.spotify.com/", pos_formatacao: false },
+    Instalador { id: "OBSProject.OBSStudio", nome: "OBS Studio", grupo: "Mídia",
+        serve: "Gravar tela e fazer live.", fonte: "https://obsproject.com/", pos_formatacao: false },
+    Instalador { id: "TheDocumentFoundation.LibreOffice", nome: "LibreOffice", grupo: "Documentos",
+        serve: "Texto, planilha e apresentação livres, compatíveis com Office.", fonte: "https://www.libreoffice.org/", pos_formatacao: true },
+    Instalador { id: "SumatraPDF.SumatraPDF", nome: "SumatraPDF", grupo: "Documentos",
+        serve: "Leitor de PDF leve e rápido.", fonte: "https://www.sumatrapdfreader.org/", pos_formatacao: true },
+    Instalador { id: "7zip.7zip", nome: "7-Zip", grupo: "Ferramentas",
+        serve: "Abrir e criar .zip, .rar, .7z.", fonte: "https://www.7-zip.org/", pos_formatacao: true },
+    Instalador { id: "Notepad++.Notepad++", nome: "Notepad++", grupo: "Ferramentas",
+        serve: "Editor de texto leve para código e anotação.", fonte: "https://notepad-plus-plus.org/", pos_formatacao: true },
+    Instalador { id: "Microsoft.VisualStudioCode", nome: "Visual Studio Code", grupo: "Ferramentas",
+        serve: "Editor de código da Microsoft.", fonte: "https://code.visualstudio.com/", pos_formatacao: false },
+    Instalador { id: "Git.Git", nome: "Git", grupo: "Ferramentas",
+        serve: "Controle de versão para programar.", fonte: "https://git-scm.com/", pos_formatacao: false },
+    Instalador { id: "Microsoft.PowerToys", nome: "Microsoft PowerToys", grupo: "Ferramentas",
+        serve: "Utilitários oficiais da Microsoft para o Windows.", fonte: "https://learn.microsoft.com/windows/powertoys/", pos_formatacao: false },
+    Instalador { id: "qBittorrent.qBittorrent", nome: "qBittorrent", grupo: "Ferramentas",
+        serve: "Cliente de torrent livre, sem propaganda.", fonte: "https://www.qbittorrent.org/", pos_formatacao: false },
+    Instalador { id: "Valve.Steam", nome: "Steam", grupo: "Jogos",
+        serve: "Loja e biblioteca de jogos da Valve.", fonte: "https://store.steampowered.com/", pos_formatacao: false },
+    Instalador { id: "EpicGames.EpicGamesLauncher", nome: "Epic Games", grupo: "Jogos",
+        serve: "Loja e biblioteca de jogos da Epic.", fonte: "https://store.epicgames.com/", pos_formatacao: false },
+];
 
 /// Apps pré-instalados removíveis com segurança (debloat identificável).
 /// Remover é moderado: desfazer é reinstalar pela Microsoft Store.
@@ -730,8 +945,8 @@ pub static BLOAT: &[(&str, &str)] = &[
 /// Mitos que o programa propositalmente NÃO faz, com o motivo.
 pub static NAO_FAZ: &[(&str, &str)] = &[
     ("Desativar o Defender", "sem proteção e ganho de FPS é folclore; quebra outro antivírus e anti-cheat pode reclamar."),
-    ("Desativar Windows Update ou a Store", "para update de segurança e driver; a quebra aparece meses depois e o conserto é reinstalar."),
-    ("Limpador de registro", "chave órfã custa kilobytes e nunca é lida; apagar a errada quebra programa e boot. Ganho medido: nenhum."),
+    ("Matar o serviço do Windows Update/Store à força", "quebra update de segurança e driver meses depois. Aqui existe pausar com prazo e política oficial, com aviso grande — nunca desativar serviço no escuro."),
+    ("Limpador de registro estilo CCleaner", "apagar chave em massa não acelera nada e apagar a errada quebra programa e boot. Aqui só histórico/MRU conhecido e Run inválido, com backup exportado — e o ganho declarado é organização, não desempenho."),
     ("Limpador de RAM / 'otimizador de memória'", "o Windows usa RAM livre como cache de propósito; esvaziar à força faz reler do disco e gera stutter. Com 32 GB é placebo."),
     ("HPET off, useplatformclock, timer forçado", "o Windows moderno usa o TSC da CPU; essas flags são só para depuração segundo a Microsoft."),
     ("Desfragmentar SSD / apagar pagefile / limpar Prefetch", "SSD usa TRIM; pagefile apagado quebra crash dump; Prefetch ajuda a abrir programa."),
@@ -760,19 +975,61 @@ mod tests {
     fn presets_completos_sem_id_errado() {
         // filter_map esconderia id digitado errado: o tamanho tem que bater.
         assert_eq!(preset("essencial").unwrap().len(), 13);
-        assert_eq!(preset("gamer").unwrap().len(), 10);
-        assert_eq!(preset("privacidade").unwrap().len(), 13);
-        assert_eq!(CATALOGO.len(), 74);
+        assert_eq!(preset("pc-fraco").unwrap().len(), 15);
+        assert_eq!(preset("gamer").unwrap().len(), 14);
+        assert_eq!(preset("trabalho").unwrap().len(), 15);
+        assert_eq!(preset("notebook").unwrap().len(), 16);
+        assert_eq!(preset("privacidade").unwrap().len(), 15);
+        assert_eq!(PRESETS.len(), 6);
+        assert_eq!(CATALOGO.len(), 87);
     }
 
     #[test]
-    fn presets_so_tem_item_seguro() {
-        for nome in ["essencial", "gamer", "privacidade"] {
-            let itens = preset(nome).unwrap();
-            assert!(!itens.is_empty());
-            for item in itens {
-                assert_eq!(item.risco, Risco::Seguro, "preset {nome} com item moderado {}", item.id);
+    fn presets_duas_camadas_sem_mistura() {
+        const GOSTO: &[&str] = &["modo-escuro", "barra-esquerda", "relogio-segundos",
+            "linux-modo-escuro", "pausar-windows-update", "desativar-windows-update",
+            "pausar-loja", "desativar-loja", "hibernacao-off"];
+        for def in PRESETS {
+            let mut vistos = HashSet::new();
+            for id in def.nucleo {
+                let item = buscar(id).unwrap_or_else(|| panic!("preset {} id inexistente {id}", def.id));
+                assert_eq!(item.risco, Risco::Seguro, "núcleo {} com moderado {id}", def.id);
+                assert!(vistos.insert(*id), "duplicado em {}", def.id);
+                assert!(!matches!(item.acao, Acao::Limpeza(_)), "limpeza em preset {}", def.id);
+                assert!(item.acao.tem_desfazer(), "ação única em preset {}: {id}", def.id);
+                assert!(!GOSTO.contains(id) || def.id == "pc-fraco" && *id == "hibernacao-off",
+                    "item fora de preset entrou em {}: {id}", def.id);
+            }
+            for id in def.extras {
+                let item = buscar(id).unwrap_or_else(|| panic!("preset {} extra inexistente {id}", def.id));
+                assert_eq!(item.risco, Risco::Moderado, "extra {} não-moderado {id}", def.id);
+                assert!(vistos.insert(*id), "duplicado em {}", def.id);
+                assert!(!matches!(item.acao, Acao::Limpeza(_)), "limpeza em preset {}", def.id);
             }
         }
+        // Conflitos proibidos.
+        let notebook = preset_def("notebook").unwrap();
+        assert!(!notebook.nucleo.contains(&"plano-alto-desempenho"));
+        assert!(!notebook.extras.contains(&"plano-alto-desempenho"));
+        assert!(!notebook.nucleo.contains(&"hibernacao-off"));
+        for def in PRESETS {
+            assert!(!(def.nucleo.contains(&"efeitos-visuais")
+                && def.nucleo.contains(&"sem-transparencia")),
+                "conflito efeitos/transparência em {}", def.id);
+        }
     }
+
+    #[test]
+    fn instaladores_oficiais_sem_download_direto() {
+        let mut vistos = HashSet::new();
+        for inst in INSTALADORES {
+            assert!(vistos.insert(inst.id), "instalador duplicado {}", inst.id);
+            assert!(inst.fonte.starts_with("https://"), "fonte não oficial {}", inst.id);
+            assert!(!inst.fonte.ends_with(".exe") && !inst.fonte.ends_with(".msi"),
+                "download direto de executável {}", inst.id);
+            assert!(!inst.serve.is_empty() && !inst.grupo.is_empty());
+        }
+        assert!(INSTALADORES.iter().any(|i| i.pos_formatacao));
+    }
+
 }

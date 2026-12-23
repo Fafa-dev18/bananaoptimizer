@@ -40,6 +40,9 @@ fn executar(args: &[String]) -> i32 {
         "ponto" => engine::criar_ponto_restauracao().map(|m| println!("{m}")),
         "historico" => cmd_historico(),
         "nao-faz" => cmd_nao_faz(),
+        "instaladores" => cmd_instaladores(),
+        "instalar" => resto.first().map(|id| cmd_instalar(id, resto.contains(&"--sim")))
+            .unwrap_or_else(|| Err("uso: instalar <id-winget>".into())),
         "ajuda" | "--help" | "-h" => {
             ajuda();
             Ok(())
@@ -75,7 +78,14 @@ fn ajuda() {
     println!("  ponto                  cria ponto de restauração (Windows)");
     println!("  historico              backup atual (o que dá para desfazer)");
     println!("  nao-faz                mitos que o programa não faz, e por quê");
-    println!("\nPresets (só itens seguros): essencial, gamer, privacidade");
+    println!("  instaladores           programas pós-formatação via winget (Windows)");
+    println!("  instalar <id-winget>   instala um programa do catálogo pelo winget");
+    let presets: Vec<&str> = catalog::PRESETS.iter().map(|p| p.id).collect();
+    println!("\nPresets (núcleo só com itens seguros; extras moderados só na interface, um a um): {}",
+        presets.join(", "));
+    for def in catalog::PRESETS {
+        println!("  {:14} {}", def.id, def.promessa);
+    }
     println!("Exemplo: bananaoptimizer simular gamer");
 }
 
@@ -148,7 +158,8 @@ fn resolver_alvo(alvo: &str) -> Result<Vec<&'static Item>, String> {
     }
     match catalog::buscar(alvo) {
         Some(item) => Ok(vec![item]),
-        None => Err(format!("'{alvo}' não é item nem preset (essencial, gamer, privacidade)")),
+        None => Err(format!("'{alvo}' não é item nem preset ({})",
+            catalog::PRESETS.iter().map(|p| p.id).collect::<Vec<_>>().join(", "))),
     }
 }
 
@@ -206,7 +217,16 @@ fn cmd_aplicar(alvo: &str, ja_confirmado: bool) -> Result<(), String> {
         }
     }
     for item in itens {
-        match engine::aplicar(item) {
+        let mut cb = |ev: engine::Evento| match ev {
+            engine::Evento::Comando { programa, args } => {
+                println!("  [CMD] {} {}", programa, args.join(" "));
+            }
+            engine::Evento::Saida { texto, erro } => {
+                println!("  [{}] {}", if erro { "ERRO" } else { "OK" }, texto);
+            }
+            engine::Evento::Linha { texto } => println!("  [OK] {texto}"),
+        };
+        match engine::aplicar_com_eventos(item, &mut cb) {
             Ok(feito) => {
                 println!("\n{}: aplicado", item.nome);
                 for linha in feito {
@@ -342,6 +362,43 @@ fn cmd_nao_faz() -> Result<(), String> {
     for (mito, motivo) in catalog::NAO_FAZ {
         println!("  {mito}\n    {motivo}");
     }
+    Ok(())
+}
+
+fn cmd_instaladores() -> Result<(), String> {
+    println!("Instaladores pós-formatação (winget oficial da Microsoft; Windows):\n");
+    let mut grupo = "";
+    for inst in catalog::INSTALADORES {
+        if inst.grupo != grupo {
+            grupo = inst.grupo;
+            println!("{grupo}");
+        }
+        println!("  {:36} {} — {}{}", inst.id, inst.nome, inst.serve,
+            if inst.pos_formatacao { " [pós-formatação]" } else { "" });
+        println!("  {:36} fonte oficial: {}", "", inst.fonte);
+    }
+    println!("\nInstalar: instalar <id-winget>   (driver: só fabricante/Windows Update, nunca atualizador genérico)");
+    Ok(())
+}
+
+fn cmd_instalar(id: &str, ja_confirmado: bool) -> Result<(), String> {
+    let inst = catalog::INSTALADORES.iter().find(|i| i.id == id)
+        .ok_or_else(|| format!("'{id}' não está no catálogo; rode 'instaladores'"))?;
+    if !engine::winget_disponivel() {
+        return Err("winget não encontrado. Instale o App Installer pela Microsoft Store                     (https://apps.microsoft.com/detail/9nblggh4nns1) e tente de novo.".into());
+    }
+    println!("{} — {}", inst.nome, inst.serve);
+    println!("[CMD] winget install --id {} -e --silent --accept-package-agreements --accept-source-agreements", inst.id);
+    if !ja_confirmado && !confirmar("Instalar de verdade pelo winget?") {
+        println!("Cancelado. Nada foi instalado.");
+        return Ok(());
+    }
+    let mut cb = |ev: engine::Evento| match ev {
+        engine::Evento::Comando { programa, args } => println!("[CMD] {} {}", programa, args.join(" ")),
+        engine::Evento::Saida { texto, erro } => println!("[{}] {}", if erro { "ERRO" } else { "OK" }, texto),
+        engine::Evento::Linha { texto } => println!("[OK] {texto}"),
+    };
+    println!("{}", engine::winget_instalar(id, &mut cb)?);
     Ok(())
 }
 

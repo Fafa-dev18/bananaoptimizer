@@ -1,55 +1,105 @@
-//! Interface gráfica (egui/eframe, glow). Tema escuro quente,
-//! amarelo-banana como cor de ação, português claro.
-//! Regra de ouro da UX: interruptor só SELECIONA. Nada muda no sistema
-//! antes da simulação conferida e do clique em Aplicar.
+//! Interface gráfica (egui/eframe, glow) v3.2.0.
+//! Identidade: grafite quente + amarelo banana como único acento (<5% da
+//! tela). Motivo: arco crescente geométrico (logo, spinner, seleção).
+//! Organização estilo utilitário pós-formatação: Início (presets),
+//! Instaladores, Ajustes, Configuração, Atualizações, Correções,
+//! Backup e Sobre — com terminal ao vivo mostrando cada comando real.
+//! Regra de ouro: interruptor só SELECIONA. Nada muda antes da simulação
+//! conferida; aplicar usa a seleção congelada na simulação.
 
 use crate::backup;
-use crate::catalog::{self, Item, Risco};
-use crate::engine;
+use crate::catalog::{self, Item, Risco, Sistema};
+use crate::engine::{self, Evento};
 use eframe::egui;
 use egui::{Color32, RichText, Rounding, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Instant;
 
-// ---------- Paleta (especificação do time de design) ----------
-const FUNDO: Color32 = Color32::from_rgb(0x0B, 0x0E, 0x09);
-const LATERAL: Color32 = Color32::from_rgb(0x0E, 0x11, 0x0C);
-const BARRA: Color32 = Color32::from_rgb(0x10, 0x13, 0x0E);
-const CARTAO: Color32 = Color32::from_rgb(0x16, 0x1B, 0x12);
-const CARTAO_HOVER: Color32 = Color32::from_rgb(0x1A, 0x20, 0x15);
-const ELEVADO: Color32 = Color32::from_rgb(0x1E, 0x25, 0x18);
-const BORDA: Color32 = Color32::from_rgb(0x29, 0x31, 0x21);
-const BORDA_FORTE: Color32 = Color32::from_rgb(0x39, 0x45, 0x2E);
-const TEXTO: Color32 = Color32::from_rgb(0xF4, 0xF1, 0xE6);
-const TEXTO2: Color32 = Color32::from_rgb(0xB9, 0xBD, 0xA9);
-const TEXTO3: Color32 = Color32::from_rgb(0x83, 0x8A, 0x74);
-const AMARELO: Color32 = Color32::from_rgb(0xFF, 0xD2, 0x3F);
-const SOBRE_AMARELO: Color32 = Color32::from_rgb(0x1A, 0x16, 0x05);
-const VERDE: Color32 = Color32::from_rgb(0xA3, 0xE6, 0x35);
-const VERDE_FUNDO: Color32 = Color32::from_rgb(0x1B, 0x2A, 0x10);
-const AMBAR: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
-const AMBAR_FUNDO: Color32 = Color32::from_rgb(0x2B, 0x21, 0x10);
-const VERMELHO: Color32 = Color32::from_rgb(0xFB, 0x71, 0x85);
+// ---------- Paleta grafite quente + banana ----------
+const FUNDO: Color32 = Color32::from_rgb(0x12, 0x11, 0x10);
+const LATERAL: Color32 = Color32::from_rgb(0x0E, 0x0D, 0x0C);
+const SUPERFICIE: Color32 = Color32::from_rgb(0x1A, 0x19, 0x17);
+const ELEVADO: Color32 = Color32::from_rgb(0x22, 0x20, 0x1D);
+const BORDA: Color32 = Color32::from_rgb(0x2E, 0x2B, 0x27);
+const BORDA_FORTE: Color32 = Color32::from_rgb(0x3D, 0x39, 0x33);
+const TEXTO: Color32 = Color32::from_rgb(0xF2, 0xEF, 0xE9);
+const TEXTO2: Color32 = Color32::from_rgb(0xB8, 0xB2, 0xA7);
+const MUTED: Color32 = Color32::from_rgb(0x8A, 0x85, 0x7B);
+const ACENTO: Color32 = Color32::from_rgb(0xEB, 0xC3, 0x3F);
+const ACENTO_HOVER: Color32 = Color32::from_rgb(0xF5, 0xD7, 0x6B);
+const ACENTO_FUNDO: Color32 = Color32::from_rgb(0x2A, 0x24, 0x12);
+const SOBRE_ACENTO: Color32 = Color32::from_rgb(0x1A, 0x16, 0x08);
+const SUCESSO: Color32 = Color32::from_rgb(0x6F, 0xCF, 0x97);
+const AVISO: Color32 = Color32::from_rgb(0xE8, 0x93, 0x3A);
+const ERRO: Color32 = Color32::from_rgb(0xF0, 0x71, 0x67);
+const INFO: Color32 = Color32::from_rgb(0x8F, 0xA3, 0xBF);
+const TERM_FUNDO: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
+const TERM_TEXTO: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xC4);
+const TERM_DIM: Color32 = Color32::from_rgb(0x7D, 0x78, 0x6E);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tela {
     Inicio,
-    Otimizacoes,
-    Inicializacao,
-    LimpezaApps,
+    Instaladores,
+    Ajustes,
+    Configuracao,
+    Atualizacoes,
+    Correcoes,
     Backup,
     Sobre,
+}
+
+const TELAS: [(Tela, &str, &str); 8] = [
+    (Tela::Inicio, "Início", "In"),
+    (Tela::Instaladores, "Instaladores", "Is"),
+    (Tela::Ajustes, "Ajustes", "Aj"),
+    (Tela::Configuracao, "Configuração", "Cf"),
+    (Tela::Atualizacoes, "Atualizações", "At"),
+    (Tela::Correcoes, "Correções", "Co"),
+    (Tela::Backup, "Backup e desfazer", "Bk"),
+    (Tela::Sobre, "Sobre e limites", "So"),
+];
+
+struct LinhaTerm {
+    tag: &'static str,
+    tempo: String,
+    texto: String,
+}
+
+#[derive(Clone)]
+struct Progresso {
+    titulo: String,
+    total: usize,
+    feitos: usize,
+    ok: usize,
+    falhas: usize,
+    atual: String,
+}
+
+struct Simulacao {
+    /// Seleção congelada: aplicar usa exatamente este vetor ordenado.
+    ids: Vec<&'static str>,
+    linhas: Vec<(&'static str, Vec<String>)>,
+    preset: Option<&'static str>,
+    ja_ativas: Vec<&'static str>,
+    avisos: Vec<String>,
 }
 
 enum Msg {
     Estados(HashMap<&'static str, Option<bool>>),
     Info((String, String, String)),
-    Simulacao(Vec<(&'static str, Vec<String>)>),
-    Progresso(String),
-    FimAplicacao(String),
+    Admin(bool),
+    Simulacao(Simulacao),
+    Term(&'static str, String),
+    Progresso(Progresso),
+    /// fim de escrita: mensagem, recarregar estados?, recarregar listas?
+    Fim(String, bool, bool),
     Inicializacao(Result<Vec<(String, String)>, String>),
     Debloat(Result<Vec<(&'static str, &'static str)>, String>),
-    Aviso(String),
+    Winget(bool, HashSet<String>),
 }
 
 pub struct App {
@@ -61,26 +111,87 @@ pub struct App {
     estados: HashMap<&'static str, Option<bool>>,
     estados_prontos: bool,
     info: Option<(String, String, String)>,
-    simulacao: Option<Vec<(&'static str, Vec<String>)>>,
+    simulacao: Option<Simulacao>,
     simulando: bool,
-    aplicando: bool,
-    progresso: Vec<String>,
+    /// Um único trabalhador sequencial para escritas no backup/sistema.
+    ocupado: bool,
+    progresso: Option<Progresso>,
+    cancelar: Arc<AtomicBool>,
     resultado: Option<String>,
     inicializacao: Option<Result<Vec<(String, String)>, String>>,
     debloat: Option<Result<Vec<(&'static str, &'static str)>, String>>,
     confirmar_remover: Option<&'static str>,
     confirmar_desfazer_tudo: bool,
-    eh_admin: bool,
+    confirmar_instalar: bool,
+    eh_admin: Option<bool>,
     carregando_inicializacao: bool,
     carregando_debloat: bool,
+    // caches (nada de reler disco/alocar por frame)
+    compativeis: Vec<&'static Item>,
+    categorias: Vec<&'static str>,
+    busca_texto: HashMap<&'static str, String>,
+    backup_cache: backup::Store,
+    // terminal
+    terminal: Vec<LinhaTerm>,
+    terminal_aberto: bool,
+    inicio: Instant,
+    // instaladores
+    inst_sel: HashSet<&'static str>,
+    winget: Option<(bool, HashSet<String>)>,
+    winget_carregando: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    ctx: egui::Context,
+}
+
+/// Envia e acorda a UI: sem isso a tela fica em "Carregando…" até o mouse mexer.
+fn enviar(tx: &Sender<Msg>, ctx: &egui::Context, msg: Msg) {
+    let _ = tx.send(msg);
+    ctx.request_repaint();
+}
+
+fn tag_evento(ev: Evento) -> (&'static str, String) {
+    match ev {
+        Evento::Comando { programa, args } => {
+            let mut linha = programa;
+            for a in &args {
+                linha.push(' ');
+                if a.contains(' ') {
+                    linha.push_str(&format!("\"{a}\""));
+                } else {
+                    linha.push_str(a);
+                }
+            }
+            ("CMD", linha)
+        }
+        Evento::Saida { texto, erro } => (if erro { "ERRO" } else { "OK" }, texto),
+        Evento::Linha { texto } => ("OK", texto),
+    }
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         aplicar_tema(&cc.egui_ctx);
         let (tx, rx) = channel();
+        let compativeis: Vec<&'static Item> = catalog::CATALOGO
+            .iter()
+            .filter(|i| engine::compativel(i))
+            .collect();
+        let mut categorias: Vec<&'static str> = Vec::new();
+        for item in &compativeis {
+            if !categorias.contains(&item.categoria) {
+                categorias.push(item.categoria);
+            }
+        }
+        let busca_texto = compativeis
+            .iter()
+            .map(|i| {
+                (
+                    i.id,
+                    format!("{} {} {} {}", i.id, i.nome, i.descricao, i.categoria).to_lowercase(),
+                )
+            })
+            .collect();
         let mut app = App {
             tela: Tela::Inicio,
             busca: String::new(),
@@ -92,123 +203,362 @@ impl App {
             info: None,
             simulacao: None,
             simulando: false,
-            aplicando: false,
-            progresso: Vec::new(),
+            ocupado: false,
+            progresso: None,
+            cancelar: Arc::new(AtomicBool::new(false)),
             resultado: None,
             inicializacao: None,
             debloat: None,
             confirmar_remover: None,
             confirmar_desfazer_tudo: false,
-            eh_admin: engine::eh_admin(),
+            confirmar_instalar: false,
+            eh_admin: None,
             carregando_inicializacao: false,
             carregando_debloat: false,
+            compativeis,
+            categorias,
+            busca_texto,
+            backup_cache: backup::load(),
+            terminal: Vec::new(),
+            terminal_aberto: false,
+            inicio: Instant::now(),
+            inst_sel: HashSet::new(),
+            winget: None,
+            winget_carregando: false,
             tx,
             rx,
+            ctx: cc.egui_ctx.clone(),
         };
         app.carregar_estados();
-        let tx = app.tx.clone();
+        let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Info(engine::info_sistema()));
+            enviar(&tx, &ctx, Msg::Info(engine::info_sistema()));
+            enviar(&tx, &ctx, Msg::Admin(engine::eh_admin()));
         });
         app
     }
 
+    fn log(&mut self, tag: &'static str, texto: String) {
+        let seg = self.inicio.elapsed().as_secs();
+        self.terminal.push(LinhaTerm {
+            tag,
+            tempo: format!("{:02}:{:02}", seg / 60, seg % 60),
+            texto,
+        });
+        if self.terminal.len() > 1000 {
+            let excesso = self.terminal.len() - 1000;
+            self.terminal.drain(..excesso);
+        }
+    }
+
     fn carregar_estados(&mut self) {
         self.estados_prontos = false;
-        let tx = self.tx.clone();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let ids: Vec<&'static Item> = self.compativeis.clone();
         std::thread::spawn(move || {
             let mut mapa = HashMap::new();
-            for item in catalog::CATALOGO.iter().filter(|i| engine::compativel(i)) {
+            for item in ids {
                 mapa.insert(item.id, engine::aplicado(item));
             }
-            let _ = tx.send(Msg::Estados(mapa));
+            enviar(&tx, &ctx, Msg::Estados(mapa));
         });
     }
 
-    fn itens_compativeis(&self) -> Vec<&'static Item> {
-        catalog::CATALOGO.iter().filter(|i| engine::compativel(i)).collect()
+    fn simular_ids(
+        &mut self,
+        mut ids: Vec<&'static str>,
+        preset: Option<&'static str>,
+        ja_ativas: Vec<&'static str>,
+        avisos: Vec<String>,
+    ) {
+        if ids.is_empty() || self.simulando || self.ocupado {
+            return;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        self.simulando = true;
+        self.terminal_aberto = true;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let mut linhas = Vec::new();
+            for id in &ids {
+                if let Some(item) = catalog::buscar(id) {
+                    linhas.push((*id, engine::simular(item)));
+                }
+            }
+            enviar(
+                &tx,
+                &ctx,
+                Msg::Simulacao(Simulacao { ids, linhas, preset, ja_ativas, avisos }),
+            );
+        });
     }
 
     fn simular_selecionados(&mut self) {
-        if self.selecionados.is_empty() || self.simulando {
-            return;
-        }
-        self.simulando = true;
         let ids: Vec<&'static str> = self.selecionados.iter().copied().collect();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            for id in ids {
-                if let Some(item) = catalog::buscar(id) {
-                    out.push((id, engine::simular(item)));
-                }
-            }
-            out.sort_by_key(|(id, _)| *id);
-            let _ = tx.send(Msg::Simulacao(out));
-        });
+        self.simular_ids(ids, None, Vec::new(), Vec::new());
     }
 
-    fn aplicar_selecionados(&mut self) {
-        if self.aplicando {
-            return;
-        }
-        self.aplicando = true;
-        self.simulacao = None;
-        self.progresso = vec!["Preparando backup…".into()];
-        let ids: Vec<&'static str> = self.selecionados.iter().copied().collect();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            if engine::sistema_atual() == catalog::Sistema::Windows {
-                match engine::criar_ponto_restauracao() {
-                    Ok(m) => { let _ = tx.send(Msg::Progresso(m)); }
-                    Err(_) => { let _ = tx.send(Msg::Progresso(
-                        "Ponto de restauração não criado (sem permissão?); o backup por item vale mesmo assim.".into())); }
+    /// Abre preset: núcleo pendente pré-marcado, já-ativas fora da seleção
+    /// (rotuladas), extras moderados só opt-in na simulação.
+    fn abrir_preset(&mut self, def: &'static catalog::Preset) {
+        let mut pendentes = Vec::new();
+        let mut ja_ativas = Vec::new();
+        for id in def.nucleo {
+            if let Some(item) = catalog::buscar(id) {
+                if !engine::compativel(item) {
+                    continue;
+                }
+                if self.estados.get(id).copied().flatten() == Some(true) {
+                    ja_ativas.push(*id);
+                } else {
+                    pendentes.push(*id);
                 }
             }
-            let mut ok = 0usize;
-            let mut falhas: Vec<String> = Vec::new();
-            for id in &ids {
-                if let Some(item) = catalog::buscar(id) {
-                    match engine::aplicar(item) {
-                        Ok(_) => {
-                            ok += 1;
-                            let _ = tx.send(Msg::Progresso(format!("Aplicado: {}", item.nome)));
-                        }
-                        Err(e) => {
-                            falhas.push(format!("{}: {e}", item.nome));
-                            let _ = tx.send(Msg::Progresso(format!("Falhou: {}", item.nome)));
-                        }
+        }
+        let mut avisos = Vec::new();
+        let ativo = |id: &str| self.estados.get(id).copied().flatten() == Some(true);
+        if def.id == "notebook" && ativo("plano-alto-desempenho") {
+            avisos.push(
+                "Conflito: o plano Alto Desempenho está ativo e gasta mais bateria. \
+                 Este preset não mexe nele — desfaça em Ajustes se quiser o plano anterior."
+                    .to_string(),
+            );
+        }
+        if def.id == "privacidade" && ativo("area-transferencia") {
+            avisos.push(
+                "Conflito: o histórico da área de transferência (Win+V) está ligado e guarda \
+                 o que você copia. Este preset não desliga — desfaça em Ajustes se quiser."
+                    .to_string(),
+            );
+        }
+        self.selecionados = pendentes.iter().copied().collect();
+        if pendentes.is_empty() {
+            self.resultado = Some(format!(
+                "Preset {}: tudo do núcleo já está ativo neste sistema. Nada para aplicar.",
+                def.nome
+            ));
+            return;
+        }
+        self.simular_ids(pendentes, Some(def.id), ja_ativas, avisos);
+    }
+
+    fn aplicar_ids(&mut self, ids: Vec<&'static str>) {
+        if self.ocupado || ids.is_empty() {
+            return;
+        }
+        self.ocupado = true;
+        self.simulacao = None;
+        self.terminal_aberto = true;
+        self.cancelar.store(false, Ordering::SeqCst);
+        let windows = engine::sistema_atual() == Sistema::Windows;
+        let total = ids.len() + usize::from(windows);
+        self.progresso = Some(Progresso {
+            titulo: "Aplicando alterações".into(),
+            total,
+            feitos: 0,
+            ok: 0,
+            falhas: 0,
+            atual: "preparando backup…".into(),
+        });
+        let (tx, ctx, cancelar) = (self.tx.clone(), self.ctx.clone(), self.cancelar.clone());
+        std::thread::spawn(move || {
+            let mut prog = Progresso {
+                titulo: "Aplicando alterações".into(),
+                total,
+                feitos: 0,
+                ok: 0,
+                falhas: 0,
+                atual: String::new(),
+            };
+            if windows {
+                prog.atual = "ponto de restauração".into();
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let mut cb = move |ev: Evento| {
+                    let (tag, texto) = tag_evento(ev);
+                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                };
+                match engine::criar_ponto_restauracao_com_eventos(&mut cb) {
+                    Ok(m) => {
+                        prog.ok += 1;
+                        enviar(&tx, &ctx, Msg::Term("OK", m));
+                    }
+                    Err(_) => {
+                        prog.falhas += 1;
+                        enviar(&tx, &ctx, Msg::Term("ERRO",
+                            "ponto de restauração não criado (sem permissão de administrador?); \
+                             o backup por item continua valendo".into()));
                     }
                 }
+                prog.feitos += 1;
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
             }
-            let mut msg = format!("Pronto: {ok} alteração(ões) aplicada(s), backup criado ao lado do programa.");
-            if !falhas.is_empty() {
-                msg.push_str("\n\nNão deu certo em:\n");
-                for f in &falhas {
-                    msg.push_str(&format!("• {f}\n"));
+            let mut cancelado = false;
+            for id in &ids {
+                if cancelar.load(Ordering::SeqCst) {
+                    cancelado = true;
+                    enviar(&tx, &ctx, Msg::Term("FIM",
+                        "cancelado por você: itens seguintes não foram aplicados".into()));
+                    break;
                 }
-                msg.push_str("Item que pede administrador: feche e abra o BananaOptimizer como administrador.");
+                let Some(item) = catalog::buscar(id) else { continue };
+                prog.atual = item.nome.to_string();
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+                enviar(&tx, &ctx, Msg::Term("CMD", format!("aplicando: {}", item.nome)));
+                let comeco = Instant::now();
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let mut cb = move |ev: Evento| {
+                    let (tag, texto) = tag_evento(ev);
+                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                };
+                match engine::aplicar_com_eventos(item, &mut cb) {
+                    Ok(feito) => {
+                        prog.ok += 1;
+                        for linha in feito {
+                            enviar(&tx, &ctx, Msg::Term("OK", linha));
+                        }
+                        enviar(&tx, &ctx, Msg::Term("OK", format!(
+                            "{} aplicado em {:.1}s", item.nome, comeco.elapsed().as_secs_f32())));
+                    }
+                    Err(e) => {
+                        prog.falhas += 1;
+                        enviar(&tx, &ctx, Msg::Term("ERRO", format!(
+                            "{} falhou: {e}. Próximo passo: {}",
+                            item.nome,
+                            if item.admin {
+                                "feche e abra o BananaOptimizer como administrador e tente de novo"
+                            } else {
+                                "confira o aviso do item em Ajustes; o backup do que já foi aplicado continua valendo"
+                            })));
+                    }
+                }
+                prog.feitos += 1;
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
             }
-            let _ = tx.send(Msg::FimAplicacao(msg));
+            enviar(&tx, &ctx, Msg::Term("FIM", format!(
+                "aplicação encerrada: {} ok, {} falha(s){}",
+                prog.ok, prog.falhas, if cancelado { ", cancelada no meio" } else { "" })));
+            enviar(&tx, &ctx, Msg::Fim(
+                format!(
+                    "Pronto: {} item(ns) aplicado(s), {} falha(s). Backup em {}. \
+                     A seleção foi mantida; limpe quando quiser.",
+                    prog.ok, prog.falhas, backup::backup_path().display()),
+                true, false));
         });
     }
 
-    fn desfazer_item(&mut self, id: &'static str) {
-        if self.aplicando {
+    fn desfazer_ids(&mut self, ids: Vec<&'static str>, titulo: &str) {
+        if self.ocupado || ids.is_empty() {
             return;
         }
-        self.aplicando = true;
-        self.progresso = vec!["Desfazendo…".into()];
-        let tx = self.tx.clone();
+        self.ocupado = true;
+        self.terminal_aberto = true;
+        self.cancelar.store(false, Ordering::SeqCst);
+        let total = ids.len();
+        self.progresso = Some(Progresso {
+            titulo: titulo.into(), total, feitos: 0, ok: 0, falhas: 0,
+            atual: "preparando…".into(),
+        });
+        let (tx, ctx, cancelar) = (self.tx.clone(), self.ctx.clone(), self.cancelar.clone());
+        let titulo = titulo.to_string();
         std::thread::spawn(move || {
-            let msg = match catalog::buscar(id) {
-                Some(item) => match engine::desfazer(item) {
-                    Ok(_) => format!("Desfeito: {}. Voltou ao estado anterior.", item.nome),
-                    Err(e) => format!("Não consegui desfazer {}: {e}", item.nome),
-                },
-                None => "Item não encontrado.".into(),
+            let mut prog = Progresso {
+                titulo, total, feitos: 0, ok: 0, falhas: 0, atual: String::new(),
             };
-            let _ = tx.send(Msg::FimAplicacao(msg));
+            for id in &ids {
+                if cancelar.load(Ordering::SeqCst) {
+                    enviar(&tx, &ctx, Msg::Term("FIM", "desfazer cancelado por você".into()));
+                    break;
+                }
+                let Some(item) = catalog::buscar(id) else { continue };
+                prog.atual = item.nome.to_string();
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+                enviar(&tx, &ctx, Msg::Term("CMD", format!("desfazendo: {}", item.nome)));
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let mut cb = move |ev: Evento| {
+                    let (tag, texto) = tag_evento(ev);
+                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                };
+                match engine::desfazer_com_eventos(item, &mut cb) {
+                    Ok(feito) => {
+                        prog.ok += 1;
+                        for linha in feito {
+                            enviar(&tx, &ctx, Msg::Term("OK", linha));
+                        }
+                    }
+                    Err(e) => {
+                        prog.falhas += 1;
+                        enviar(&tx, &ctx, Msg::Term("ERRO", format!(
+                            "não consegui desfazer {}: {e}. O backup continua guardado.", item.nome)));
+                    }
+                }
+                prog.feitos += 1;
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+            }
+            enviar(&tx, &ctx, Msg::Term("FIM", format!(
+                "desfazer encerrado: {} ok, {} falha(s)", prog.ok, prog.falhas)));
+            enviar(&tx, &ctx, Msg::Fim(
+                format!("Desfazer concluído: {} item(ns), {} falha(s).", prog.ok, prog.falhas),
+                true, false));
+        });
+    }
+
+    fn instalar_ids(&mut self, ids: Vec<&'static str>) {
+        if self.ocupado || ids.is_empty() {
+            return;
+        }
+        self.ocupado = true;
+        self.confirmar_instalar = false;
+        self.terminal_aberto = true;
+        self.cancelar.store(false, Ordering::SeqCst);
+        let total = ids.len();
+        self.progresso = Some(Progresso {
+            titulo: "Instalando programas (winget)".into(), total,
+            feitos: 0, ok: 0, falhas: 0, atual: "preparando…".into(),
+        });
+        let (tx, ctx, cancelar) = (self.tx.clone(), self.ctx.clone(), self.cancelar.clone());
+        std::thread::spawn(move || {
+            let mut prog = Progresso {
+                titulo: "Instalando programas (winget)".into(), total,
+                feitos: 0, ok: 0, falhas: 0, atual: String::new(),
+            };
+            for id in &ids {
+                if cancelar.load(Ordering::SeqCst) {
+                    enviar(&tx, &ctx, Msg::Term("FIM",
+                        "instalação cancelada: programas seguintes não foram instalados".into()));
+                    break;
+                }
+                prog.atual = id.to_string();
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+                let comeco = Instant::now();
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let mut cb = move |ev: Evento| {
+                    let (tag, texto) = tag_evento(ev);
+                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                };
+                // Falhar um não para os outros.
+                match engine::winget_instalar(id, &mut cb) {
+                    Ok(m) => {
+                        prog.ok += 1;
+                        enviar(&tx, &ctx, Msg::Term("OK", format!(
+                            "{m} em {:.0}s", comeco.elapsed().as_secs_f32())));
+                    }
+                    Err(e) => {
+                        prog.falhas += 1;
+                        enviar(&tx, &ctx, Msg::Term("ERRO", format!(
+                            "{id} falhou: {e}. Próximo passo: tente de novo ou baixe do site oficial indicado no cartão.")));
+                    }
+                }
+                prog.feitos += 1;
+                enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+            }
+            enviar(&tx, &ctx, Msg::Term("FIM", format!(
+                "instalação encerrada: {} ok, {} falha(s)", prog.ok, prog.falhas)));
+            enviar(&tx, &ctx, Msg::Fim(
+                format!("Instalação concluída: {} programa(s) ok, {} falha(s). Veja o terminal para o detalhe.",
+                    prog.ok, prog.falhas),
+                false, false));
         });
     }
 
@@ -220,91 +570,160 @@ impl App {
                     self.estados_prontos = true;
                 }
                 Msg::Info(i) => self.info = Some(i),
-                Msg::Simulacao(s) => {
+                Msg::Admin(a) => self.eh_admin = Some(a),
+                Msg::Simulacao(sim) => {
                     self.simulando = false;
-                    self.simulacao = Some(s);
+                    self.log("SIM", "SIMULAÇÃO — nada foi alterado".into());
+                    for (id, linhas) in &sim.linhas {
+                        if let Some(item) = catalog::buscar(id) {
+                            self.log("SIM", item.nome.to_string());
+                        }
+                        for linha in linhas {
+                            self.log("SIM", format!("  {linha}"));
+                        }
+                    }
+                    self.simulacao = Some(sim);
                 }
-                Msg::Progresso(p) => self.progresso.push(p),
-                Msg::FimAplicacao(m) => {
-                    self.aplicando = false;
-                    self.resultado = Some(m);
-                    self.selecionados.clear();
-                    self.carregar_estados();
-                    self.inicializacao = None;
-                    self.debloat = None;
+                Msg::Term(tag, texto) => {
+                    for linha in texto.lines() {
+                        if !linha.trim().is_empty() {
+                            self.log(tag, linha.to_string());
+                        }
+                    }
                 }
-                Msg::Inicializacao(r) => { self.inicializacao = Some(r); self.carregando_inicializacao = false; }
-                Msg::Debloat(r) => { self.debloat = Some(r); self.carregando_debloat = false; }
-                Msg::Aviso(m) => {
+                Msg::Progresso(p) => self.progresso = Some(p),
+                Msg::Fim(m, recarregar_estados, recarregar_listas) => {
+                    self.ocupado = false;
+                    self.progresso = None;
                     self.resultado = Some(m);
-                    // Lista velha depois de desativar/remover engana: recarrega.
-                    self.inicializacao = None;
-                    self.debloat = None;
+                    // Seleção preservada; só recarrega o necessário.
+                    self.backup_cache = backup::load();
+                    if recarregar_estados {
+                        self.carregar_estados();
+                    }
+                    if recarregar_listas {
+                        self.inicializacao = None;
+                        self.debloat = None;
+                    }
+                }
+                Msg::Inicializacao(r) => {
+                    self.inicializacao = Some(r);
+                    self.carregando_inicializacao = false;
+                }
+                Msg::Debloat(r) => {
+                    self.debloat = Some(r);
+                    self.carregando_debloat = false;
+                }
+                Msg::Winget(disponivel, instalados) => {
+                    self.winget = Some((disponivel, instalados));
+                    self.winget_carregando = false;
                 }
             }
         }
     }
 }
 
+// ---------- Tema e componentes ----------
 fn aplicar_tema(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-    style.spacing.button_padding = Vec2::new(16.0, 9.0);
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(14.0, 8.0);
+    use egui::{FontFamily, FontId, TextStyle};
+    style.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
     let v = &mut style.visuals;
     v.dark_mode = true;
     v.panel_fill = FUNDO;
-    v.window_fill = ELEVADO;
-    v.extreme_bg_color = Color32::from_rgb(0x12, 0x16, 0x0F);
-    v.faint_bg_color = CARTAO;
+    v.window_fill = SUPERFICIE;
+    v.extreme_bg_color = TERM_FUNDO;
+    v.faint_bg_color = SUPERFICIE;
     v.override_text_color = Some(TEXTO);
-    v.hyperlink_color = AMARELO;
-    v.selection.bg_fill = Color32::from_rgb(0x3A, 0x32, 0x10);
-    v.widgets.noninteractive.bg_fill = CARTAO;
+    v.hyperlink_color = INFO;
+    v.selection.bg_fill = ACENTO_FUNDO;
+    v.selection.stroke = Stroke::new(1.0_f32, ACENTO);
+    v.widgets.noninteractive.bg_fill = SUPERFICIE;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDA);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(0x17, 0x1D, 0x12);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXTO2);
+    v.widgets.inactive.bg_fill = ELEVADO;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXTO);
-    v.widgets.hovered.bg_fill = CARTAO_HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, AMARELO);
+    v.widgets.hovered.bg_fill = ELEVADO;
+    let _ = ACENTO_HOVER; // reservado ao hover do CTA em revisão visual
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACENTO);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXTO);
-    v.widgets.active.bg_fill = Color32::from_rgb(0x22, 0x2A, 0x18);
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, AMARELO);
+    v.widgets.active.bg_fill = ACENTO_FUNDO;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACENTO);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXTO);
+    v.widgets.open.bg_fill = ELEVADO;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
     for w in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
+        &mut v.widgets.noninteractive, &mut v.widgets.inactive,
+        &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open,
     ] {
-        w.rounding = Rounding::same(10.0);
+        w.rounding = Rounding::same(7.0);
+        w.expansion = 0.0;
     }
-    v.window_rounding = Rounding::same(16.0);
+    v.window_rounding = Rounding::same(10.0);
+    v.window_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
+    v.window_shadow = egui::epaint::Shadow::NONE;
+    v.popup_shadow = egui::epaint::Shadow::NONE;
     ctx.set_style(style);
 }
 
-// ---------- Componentes ----------
-fn etiqueta(ui: &mut egui::Ui, texto: &str, cor: Color32, fundo: Color32) {
+/// Arco crescente geométrico: duas curvas concêntricas, sem rosto.
+fn desenhar_arco(painter: &egui::Painter, centro: egui::Pos2, raio: f32, cor: Color32, giro: f32) {
+    for (r, espessura) in [(raio, 2.5_f32), (raio * 0.68, 2.0_f32)] {
+        let pontos: Vec<egui::Pos2> = (0..=28)
+            .map(|i| {
+                let t = i as f32 / 28.0;
+                let ang = giro + std::f32::consts::PI * (0.12 + 1.05 * t);
+                egui::pos2(centro.x + r * ang.cos(), centro.y + r * ang.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(pontos, Stroke::new(espessura, cor)));
+    }
+}
+
+fn logo(ui: &mut egui::Ui, tamanho: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(tamanho), egui::Sense::hover());
+    desenhar_arco(ui.painter(), rect.center() + Vec2::new(0.0, -tamanho * 0.08),
+        tamanho * 0.42, ACENTO, 0.0);
+}
+
+/// Spinner = o arco girando (assinatura, não enfeite).
+fn spinner_arco(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+    let giro = (ui.input(|i| i.time) * 2.4) as f32;
+    desenhar_arco(ui.painter(), rect.center(), 8.0, ACENTO, giro);
+    ui.ctx().request_repaint();
+}
+
+fn etiqueta(ui: &mut egui::Ui, texto: &str, cor: Color32) {
     egui::Frame::default()
-        .fill(fundo)
+        .fill(SUPERFICIE)
+        .stroke(Stroke::new(1.0_f32, cor))
         .rounding(Rounding::same(999.0))
-        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(texto).size(11.5).color(cor).strong());
+            ui.label(RichText::new(texto).size(11.0).color(cor).strong());
         });
 }
 
 fn botao_principal(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::Response {
     let (fundo, cor) = if habilitado {
-        (AMARELO, SOBRE_AMARELO)
+        (ACENTO, SOBRE_ACENTO)
     } else {
-        (Color32::from_rgb(0x2A, 0x2F, 0x22), Color32::from_rgb(0x6B, 0x72, 0x60))
+        (ELEVADO, MUTED)
     };
     ui.add_enabled(
         habilitado,
         egui::Button::new(RichText::new(texto).size(14.0).color(cor).strong())
             .fill(fundo)
-            .rounding(Rounding::same(10.0))
-            .min_size(Vec2::new(0.0, 40.0)),
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(0.0, 36.0)),
     )
 }
 
@@ -312,113 +731,128 @@ fn botao_secundario(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::R
     ui.add_enabled(
         habilitado,
         egui::Button::new(RichText::new(texto).size(14.0).color(TEXTO))
-            .fill(Color32::from_rgb(0x17, 0x1D, 0x12))
-            .stroke(Stroke::new(1.0_f32, if habilitado { AMARELO } else { BORDA }))
-            .rounding(Rounding::same(10.0))
-            .min_size(Vec2::new(0.0, 40.0)),
+            .fill(ELEVADO)
+            .stroke(Stroke::new(1.0_f32, BORDA_FORTE))
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(0.0, 36.0)),
     )
 }
 
-/// Interruptor desenhado: ligado = selecionado para aplicar.
-fn interruptor(ui: &mut egui::Ui, ligado: bool, ja_aplicado: bool) -> egui::Response {
-    let tamanho = Vec2::new(48.0, 28.0);
-    let (rect, resp) = ui.allocate_exact_size(tamanho, egui::Sense::click());
+/// Interruptor: ligado (amarelo) = selecionado; verde discreto = já aplicado.
+fn interruptor(ui: &mut egui::Ui, id: &'static str, ligado: bool, ja_aplicado: bool, habilitado: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("toggle", id)), ligado || ja_aplicado, 0.18);
         let trilho = if ligado {
-            AMARELO
+            ACENTO
         } else if ja_aplicado {
-            Color32::from_rgb(0x3F, 0x62, 0x12)
+            Color32::from_rgb(0x2E, 0x44, 0x36)
         } else {
-            Color32::from_rgb(0x30, 0x38, 0x2A)
-        };
-        let circulo = if ligado {
-            SOBRE_AMARELO
-        } else if ja_aplicado {
-            Color32::from_rgb(0xD9, 0xF9, 0x9D)
-        } else {
-            Color32::from_rgb(0xAE, 0xB4, 0x9E)
+            ELEVADO
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, Rounding::same(999.0), trilho);
-        let x = if ligado || ja_aplicado {
-            rect.right() - 14.0
-        } else {
-            rect.left() + 14.0
-        };
-        painter.circle_filled(egui::pos2(x, rect.center().y), 10.0, circulo);
+        painter.rect(rect, Rounding::same(999.0), trilho,
+            Stroke::new(1.0_f32, if ligado { ACENTO } else { BORDA_FORTE }));
+        let x = rect.left() + 12.0 + t * (rect.width() - 24.0);
+        let circulo = if ligado { SOBRE_ACENTO } else if ja_aplicado { SUCESSO } else { TEXTO2 };
+        painter.circle_filled(egui::pos2(x, rect.center().y), 8.0, circulo);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if habilitado {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
-fn logo_banana(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(10.0), AMARELO);
-    // Banana simples: arco grosso escuro.
-    let centro = rect.center() + Vec2::new(0.0, -3.0);
-    let pontos: Vec<egui::Pos2> = (0..=20)
-        .map(|i| {
-            let t = i as f32 / 20.0;
-            let ang = std::f32::consts::PI * (0.15 + 0.95 * t);
-            egui::pos2(centro.x + 10.0 * ang.cos(), centro.y + 10.0 * ang.sin())
-        })
-        .collect();
-    painter.add(egui::Shape::line(pontos, Stroke::new(4.5_f32, SOBRE_AMARELO)));
+/// Grade que reflui: colunas pela largura disponível, nunca largura fixa
+/// que estoura a janela.
+fn grade<F: FnMut(&mut egui::Ui, usize, f32)>(ui: &mut egui::Ui, total: usize, largura_min: f32, mut f: F) {
+    let disponivel = ui.available_width();
+    let gap = 12.0;
+    let colunas = (((disponivel + gap) / (largura_min + gap)).floor() as usize).max(1).min(total.max(1));
+    let largura = (disponivel - gap * (colunas - 1) as f32) / colunas as f32;
+    let mut i = 0;
+    while i < total {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for _ in 0..colunas {
+                if i >= total {
+                    break;
+                }
+                ui.allocate_ui_with_layout(
+                    Vec2::new(largura, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| f(ui, i, largura),
+                );
+                i += 1;
+            }
+        });
+        ui.add_space(gap);
+    }
+}
+
+fn cabecalho(ui: &mut egui::Ui, titulo: &str, subtitulo: &str) {
+    ui.label(RichText::new(titulo).size(20.0).strong().color(TEXTO));
+    ui.label(RichText::new(subtitulo).size(14.0).color(TEXTO2));
+    ui.add_space(12.0);
 }
 
 impl App {
-    fn cabecalho(&self, ui: &mut egui::Ui, titulo: &str, subtitulo: &str) {
-        ui.label(RichText::new(titulo).size(25.0).strong().color(TEXTO));
-        ui.label(RichText::new(subtitulo).size(14.0).color(TEXTO2));
-        ui.add_space(14.0);
+    fn estado(&self, id: &str) -> Option<bool> {
+        self.estados.get(id).copied().flatten()
     }
 
     fn cartao_item(&mut self, ui: &mut egui::Ui, item: &'static Item) {
         let selecionado = self.selecionados.contains(item.id);
-        let estado = self.estados.get(item.id).copied().flatten();
+        let estado = self.estado(item.id);
         let ja_aplicado = estado == Some(true);
-        let borda = if selecionado { AMARELO } else { BORDA };
+        let habilitado = !self.ocupado && self.simulacao.is_none();
         egui::Frame::default()
-            .fill(if selecionado { Color32::from_rgb(0x1B, 0x20, 0x13) } else { CARTAO })
-            .stroke(Stroke::new(1.0_f32, borda))
-            .rounding(Rounding::same(14.0))
-            .inner_margin(egui::Margin::same(16.0))
+            .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
+            .stroke(Stroke::new(1.0_f32, if selecionado { ACENTO } else { BORDA }))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
+                    let mut marcado = selecionado;
+                    if ui.add_enabled(habilitado, egui::Checkbox::new(&mut marcado, "")).changed() {
+                        if marcado {
+                            self.selecionados.insert(item.id);
+                        } else {
+                            self.selecionados.remove(item.id);
+                        }
+                        self.simulacao = None;
+                    }
                     ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width() - 70.0);
+                        ui.set_max_width((ui.available_width() - 58.0).max(120.0));
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(item.nome).size(15.5).strong().color(TEXTO));
+                            ui.label(RichText::new(item.nome).size(15.0).strong().color(TEXTO));
                             match item.risco {
-                                Risco::Seguro => etiqueta(ui, "risco baixo", VERDE, VERDE_FUNDO),
-                                Risco::Moderado => etiqueta(ui, "risco médio", AMBAR, AMBAR_FUNDO),
+                                Risco::Seguro => etiqueta(ui, "risco baixo", SUCESSO),
+                                Risco::Moderado => etiqueta(ui, "risco médio", AVISO),
                             }
                             if ja_aplicado {
-                                etiqueta(ui, "aplicado", VERDE, VERDE_FUNDO);
+                                etiqueta(ui, "já ativo", SUCESSO);
                             }
                             if item.admin {
-                                etiqueta(ui, "administrador", AMBAR, AMBAR_FUNDO);
+                                etiqueta(ui, "administrador", AVISO);
                             }
-                        });
-                        ui.label(RichText::new(item.descricao).size(13.5).color(TEXTO2));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("Ganho: {}", item.ganho)).size(12.5).color(TEXTO3));
-                            ui.label(RichText::new("•").size(12.5).color(TEXTO3));
-                            ui.label(RichText::new(if item.acao.tem_desfazer() {
-                                "pode desfazer"
-                            } else {
-                                "sem desfazer (com prévia)"
-                            }).size(12.5).color(TEXTO3));
                             if item.reiniciar {
-                                ui.label(RichText::new("• pode pedir reiniciar").size(12.5).color(TEXTO3));
-                            }
-                            if selecionado {
-                                ui.label(RichText::new("• selecionado").size(12.5).color(AMARELO).strong());
+                                etiqueta(ui, "pode pedir reiniciar", INFO);
                             }
                         });
+                        ui.label(RichText::new(item.descricao).size(13.0).color(TEXTO2));
+                        ui.label(RichText::new(format!(
+                            "Ganho: {} • {}",
+                            item.ganho,
+                            if item.acao.tem_desfazer() { "pode desfazer" } else { "sem desfazer (com prévia)" }
+                        )).size(11.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                        if interruptor(ui, selecionado, ja_aplicado).clicked() {
+                        if interruptor(ui, item.id, selecionado, ja_aplicado, habilitado).clicked()
+                            && habilitado
+                        {
                             if selecionado {
                                 self.selecionados.remove(item.id);
                             } else {
@@ -428,9 +862,9 @@ impl App {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let expandido = self.expandidos.contains(item.id);
-                    if ui.small_button(if expandido { "Esconder detalhes" } else { "O que muda exatamente?" }).clicked() {
+                    if ui.small_button(if expandido { "Esconder aviso" } else { "Aviso e detalhes" }).clicked() {
                         if expandido {
                             self.expandidos.remove(item.id);
                         } else {
@@ -438,380 +872,845 @@ impl App {
                         }
                     }
                     if ja_aplicado && item.acao.tem_desfazer()
-                        && ui.small_button("Desfazer este item").clicked()
+                        && ui.add_enabled(habilitado, egui::Button::new("Desfazer este item").small()).clicked()
                     {
-                        self.desfazer_item(item.id);
+                        self.desfazer_ids(vec![item.id], "Desfazendo item");
                     }
                     if !self.estados_prontos {
-                        ui.label(RichText::new("verificando estado…").size(12.0).color(TEXTO3));
+                        ui.label(RichText::new("verificando estado…").size(11.0).color(MUTED));
                     } else if estado.is_none() {
-                        ui.label(RichText::new("estado: ação pontual").size(12.0).color(TEXTO3));
+                        ui.label(RichText::new("estado: ação pontual/não detectável").size(11.0).color(MUTED));
                     }
                 });
                 if self.expandidos.contains(item.id) {
                     egui::Frame::default()
-                        .fill(Color32::from_rgb(0x11, 0x16, 0x0E))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(egui::Margin::same(12.0))
+                        .fill(FUNDO)
+                        .stroke(Stroke::new(1.0_f32, BORDA))
+                        .rounding(Rounding::same(7.0))
+                        .inner_margin(egui::Margin::same(10.0))
                         .show(ui, |ui| {
                             ui.label(RichText::new(format!("Aviso: {}", item.aviso)).size(13.0).color(TEXTO2));
-                            ui.label(RichText::new(
-                                "Antes de aplicar, você confere na simulação cada valor que muda. \
-                                 O estado anterior vai para o backup e dá para desfazer aqui ou na tela Backup.",
-                            ).size(13.0).color(TEXTO2));
                         });
                 }
             });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
+    }
+
+    /// Lista de itens com marcação em massa por categoria.
+    fn lista_itens(&mut self, ui: &mut egui::Ui, itens: Vec<&'static Item>, agrupar: bool) {
+        if itens.is_empty() {
+            ui.label(RichText::new("Nada aqui para este sistema/busca.").size(14.0).color(TEXTO2));
+            return;
+        }
+        let mut categoria_atual = "";
+        let mut i = 0;
+        while i < itens.len() {
+            let item = itens[i];
+            if agrupar && item.categoria != categoria_atual {
+                categoria_atual = item.categoria;
+                let da_categoria: Vec<&'static Item> = itens.iter()
+                    .filter(|x| x.categoria == categoria_atual).copied().collect();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let todos = da_categoria.iter().all(|x| self.selecionados.contains(x.id));
+                    let mut marcado = todos;
+                    if ui.add_enabled(!self.ocupado, egui::Checkbox::new(&mut marcado, "")).changed() {
+                        for x in &da_categoria {
+                            if marcado {
+                                self.selecionados.insert(x.id);
+                            } else {
+                                self.selecionados.remove(x.id);
+                            }
+                        }
+                        self.simulacao = None;
+                    }
+                    ui.label(RichText::new(categoria_atual).size(15.0).strong().color(TEXTO));
+                    ui.label(RichText::new(format!("{} itens — caixa marca a categoria", da_categoria.len()))
+                        .size(11.0).color(MUTED));
+                });
+                ui.add_space(6.0);
+            }
+            self.cartao_item(ui, item);
+            i += 1;
+        }
     }
 
     fn tela_inicio(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Seu PC, sem complicação",
-            "Escolha um conjunto pronto ou monte suas alterações. Nada muda antes da simulação.");
-        // Estado do sistema
-        let (so, mem, disco) = self.info.clone().unwrap_or_else(|| {
-            ("Detectando…".into(), "…".into(), "…".into())
-        });
+        cabecalho(ui, "Seu PC, sem complicação",
+            "Escolha um conjunto pronto ou monte suas alterações em Ajustes. Nada muda antes da simulação.");
+        let (so, mem, disco) = self.info.clone()
+            .unwrap_or_else(|| ("Detectando…".into(), "…".into(), "…".into()));
         let aplicadas = self.estados.values().filter(|v| **v == Some(true)).count();
-        let total = self.itens_compativeis().len();
-        ui.horizontal(|ui| {
-            for (rotulo, valor) in [
-                ("Sistema", so.as_str()),
-                ("Memória", mem.as_str()),
-                ("Disco", disco.as_str()),
-            ] {
-                egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                    .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(190.0);
-                        ui.label(RichText::new(rotulo).size(12.0).color(TEXTO3).strong());
-                        ui.label(RichText::new(valor).size(16.0).strong().color(TEXTO));
-                    });
-            }
-            egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(14.0))
+        let stats: Vec<(&str, String)> = vec![
+            ("Sistema", so),
+            ("Memória", mem),
+            ("Disco", disco),
+            ("Ajustes já ativos", if self.estados_prontos {
+                format!("{aplicadas} de {} opções", self.compativeis.len())
+            } else {
+                "verificando…".into()
+            }),
+        ];
+        grade(ui, stats.len(), 200.0, |ui, i, _| {
+            let (rotulo, valor) = &stats[i];
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
-                    ui.set_min_width(190.0);
-                    ui.label(RichText::new("Otimizações ativas").size(12.0).color(TEXTO3).strong());
-                    ui.label(RichText::new(if self.estados_prontos {
-                        format!("{aplicadas} de {total} opções")
-                    } else {
-                        "verificando…".into()
-                    }).size(16.0).strong().color(AMARELO));
+                    ui.set_min_width(ui.available_width() - 24.0);
+                    ui.label(RichText::new(*rotulo).size(11.0).color(MUTED).strong());
+                    ui.label(RichText::new(valor).size(15.0).strong().color(TEXTO));
                 });
         });
-        ui.add_space(20.0);
-        ui.label(RichText::new("Conjuntos prontos").size(17.0).strong().color(TEXTO));
-        ui.label(RichText::new("Só itens de risco baixo. Você confere um a um antes de aplicar.")
-            .size(13.5).color(TEXTO2));
-        ui.add_space(10.0);
-        let presets: [(&str, &str, &str); 3] = [
-            ("essencial", "Essencial — recomendado",
-             "Melhorias seguras para o dia a dia: menos anúncio, menos ruído, barra limpa."),
-            ("gamer", "Gamer",
-             "Prioriza o jogo aberto: Modo de Jogo, sem gravação em segundo plano, mira 1:1."),
-            ("privacidade", "Privacidade",
-             "Reduz coleta de dados, rastreio e busca na web. Sem prometer anonimato total."),
-        ];
-        ui.horizontal_top(|ui| {
-            for (nome, titulo, desc) in presets {
-                let itens: Vec<&Item> = catalog::preset(nome).unwrap_or_default()
-                    .into_iter().filter(|i| engine::compativel(i)).collect();
-                egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                    .rounding(Rounding::same(16.0)).inner_margin(egui::Margin::same(16.0))
-                    .show(ui, |ui| {
-                        ui.set_width(268.0);
-                        ui.label(RichText::new(titulo).size(16.0).strong().color(TEXTO));
-                        ui.label(RichText::new(desc).size(13.5).color(TEXTO2));
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(format!("{} alterações • risco baixo", itens.len()))
-                            .size(12.5).color(TEXTO3));
-                        ui.add_space(8.0);
-                        if botao_principal(ui, "Ver e simular", true).clicked() {
-                            self.selecionados = itens.iter().map(|i| i.id).collect();
-                            self.tela = Tela::Otimizacoes;
-                            self.simular_selecionados();
-                        }
-                    });
+        ui.add_space(8.0);
+        ui.label(RichText::new("Conjuntos prontos").size(15.0).strong().color(TEXTO));
+        ui.label(RichText::new(
+            "Núcleo só com risco baixo, pré-marcado na simulação. Extras de risco médio nunca vêm marcados: você opta um a um.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(8.0);
+        // Coleta dados dos cartões antes da grade (borrow).
+        struct Cartao {
+            def: &'static catalog::Preset,
+            total: usize,
+            ativas: usize,
+            extras: usize,
+            admin: bool,
+            relogar: bool,
+        }
+        let cartoes: Vec<Cartao> = catalog::PRESETS.iter().map(|def| {
+            let nucleo: Vec<&Item> = def.nucleo.iter()
+                .filter_map(|id| catalog::buscar(id))
+                .filter(|i| engine::compativel(i)).collect();
+            Cartao {
+                def,
+                total: nucleo.len(),
+                ativas: nucleo.iter().filter(|i| self.estado(i.id) == Some(true)).count(),
+                extras: def.extras.iter()
+                    .filter_map(|id| catalog::buscar(id))
+                    .filter(|i| engine::compativel(i)).count(),
+                admin: nucleo.iter().any(|i| i.admin),
+                relogar: nucleo.iter().any(|i| i.reiniciar),
             }
+        }).collect();
+        let mut abrir: Option<&'static catalog::Preset> = None;
+        grade(ui, cartoes.len(), 280.0, |ui, i, _| {
+            let c = &cartoes[i];
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width() - 28.0);
+                    ui.label(RichText::new(c.def.nome).size(15.0).strong().color(TEXTO));
+                    ui.label(RichText::new(c.def.promessa).size(13.0).color(TEXTO2));
+                    ui.label(RichText::new(c.def.para_quem).size(11.0).color(MUTED));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(if c.total > 0 && c.ativas == c.total {
+                        format!("tudo ativo neste sistema ({} alterações)", c.total)
+                    } else {
+                        format!("{} alterações • {} já ativas • risco baixo{}", c.total, c.ativas,
+                            if c.extras > 0 { format!(" • +{} extras opcionais", c.extras) } else { String::new() })
+                    }).size(11.0).color(MUTED));
+                    ui.horizontal_wrapped(|ui| {
+                        if c.admin { etiqueta(ui, "pede administrador", AVISO); }
+                        if c.relogar { etiqueta(ui, "pode pedir relogar", INFO); }
+                    });
+                    ui.add_space(6.0);
+                    if botao_principal(ui, "Ver e simular", !self.ocupado && !self.simulando).clicked() {
+                        abrir = Some(c.def);
+                    }
+                });
         });
-        ui.add_space(20.0);
-        egui::Frame::default().fill(VERDE_FUNDO).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(16.0))
+        if let Some(def) = abrir {
+            self.abrir_preset(def);
+        }
+        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
-                ui.label(RichText::new("Como ele trabalha").size(15.0).strong().color(VERDE));
+                ui.label(RichText::new("Como ele trabalha").size(15.0).strong().color(TEXTO));
                 ui.label(RichText::new(
                     "Tudo acontece no seu PC, sem conta e sem enviar dados. Antes de aplicar, \
                      o estado anterior de cada ajuste vai para o backup — e cada item pode ser desfeito. \
-                     Nada de desativar antivírus, limpar registro ou prometer FPS milagroso.",
-                ).size(13.5).color(TEXTO2));
+                     O terminal (botão no topo) mostra cada comando real que roda. \
+                     Nada de desativar antivírus, limpar registro em massa ou prometer FPS milagroso.")
+                    .size(13.0).color(TEXTO2));
             });
     }
 
-    fn tela_otimizacoes(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Otimizações",
-            "Ligue apenas o que fizer sentido para você. O interruptor só seleciona; você confere tudo na simulação.");
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.busca)
-                .hint_text("Buscar: jogo, privacidade, rede, mouse…")
-                .desired_width(340.0));
-            if !self.busca.is_empty() && ui.small_button("Limpar").clicked() {
-                self.busca.clear();
-            }
+    fn tela_ajustes(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Ajustes",
+            "Marque o que fizer sentido. A caixa/interruptor só seleciona; você confere tudo na simulação.");
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!(
                 "{} opções neste sistema • {} selecionadas",
-                self.itens_compativeis().len(), self.selecionados.len()))
-                .size(13.0).color(TEXTO3));
+                self.compativeis.len(), self.selecionados.len())).size(13.0).color(MUTED));
+            if botao_secundario(ui, "Marcar visíveis", !self.ocupado).clicked() {
+                for item in self.itens_visiveis() {
+                    self.selecionados.insert(item.id);
+                }
+                self.simulacao = None;
+            }
+            if botao_secundario(ui, "Limpar seleção", !self.ocupado).clicked() {
+                self.selecionados.clear();
+                self.simulacao = None;
+            }
+            if botao_principal(ui, "Simular alterações",
+                !self.selecionados.is_empty() && !self.ocupado && !self.simulando).clicked() {
+                self.simular_selecionados();
+            }
         });
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let todas = self.categoria.is_none();
-            if ui.selectable_label(todas, "Todas").clicked() {
+            if ui.selectable_label(self.categoria.is_none(), "Todas").clicked() {
                 self.categoria = None;
             }
-            for cat in catalog::categorias() {
-                if self.itens_compativeis().iter().any(|i| i.categoria == cat)
-                    && ui.selectable_label(self.categoria == Some(cat), cat).clicked()
-                {
+            for cat in self.categorias.clone() {
+                if ui.selectable_label(self.categoria == Some(cat), cat).clicked() {
                     self.categoria = Some(cat);
                 }
             }
         });
-        ui.add_space(14.0);
-        let busca = self.busca.to_lowercase();
-        let mut categoria_atual = "";
-        let ordem = catalog::categorias();
-        let mut itens: Vec<&'static Item> = self.itens_compativeis().into_iter()
-            .filter(|i| self.categoria.map(|c| i.categoria == c).unwrap_or(true))
-            .filter(|i| busca.is_empty()
-                || i.nome.to_lowercase().contains(&busca)
-                || i.descricao.to_lowercase().contains(&busca)
-                || i.categoria.to_lowercase().contains(&busca))
-            .collect();
-        itens.sort_by_key(|i| ordem.iter().position(|c| *c == i.categoria).unwrap_or(usize::MAX));
+        ui.add_space(8.0);
+        let itens = self.itens_visiveis();
         if itens.is_empty() {
-            ui.label(RichText::new(format!("Nada encontrado para “{}”. Tente “jogo”, “rede” ou “privacidade”.", self.busca))
+            ui.label(RichText::new(format!(
+                "Nada encontrado para “{}”. Tente “jogo”, “rede” ou “privacidade”.", self.busca))
                 .size(14.0).color(TEXTO2));
         }
-        for item in itens {
-            if item.categoria != categoria_atual {
-                categoria_atual = item.categoria;
-                ui.add_space(8.0);
-                ui.label(RichText::new(categoria_atual).size(17.0).strong().color(AMARELO));
-                ui.add_space(6.0);
-            }
-            self.cartao_item(ui, item);
-        }
+        self.lista_itens(ui, itens, true);
     }
 
-    fn tela_inicializacao(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Programas que abrem ao ligar",
-            "Desligar aqui não desinstala nada. O programa continua no PC e abre quando você quiser. \
-             É o maior ganho real de tempo de boot.");
+    fn itens_visiveis(&self) -> Vec<&'static Item> {
+        let busca = self.busca.to_lowercase();
+        let ordem = &self.categorias;
+        let mut itens: Vec<&'static Item> = self.compativeis.iter()
+            .filter(|i| self.categoria.map(|c| i.categoria == c).unwrap_or(true))
+            .filter(|i| busca.is_empty()
+                || self.busca_texto.get(i.id).map(|t| t.contains(&busca)).unwrap_or(false))
+            .copied()
+            .collect();
+        itens.sort_by_key(|i| ordem.iter().position(|c| *c == i.categoria).unwrap_or(usize::MAX));
+        itens
+    }
+}
+
+impl App {
+    fn tela_instaladores(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Instaladores — pós-formatação",
+            "Programas essenciais instalados pelo winget, o gerenciador oficial da Microsoft. \
+             Nenhum instalador embutido, nenhum download de site duvidoso.");
+        if engine::sistema_atual() != Sistema::Windows {
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(
+                        "Instalador automático é recurso do Windows (winget). No Linux, use o \
+                         gerenciador da sua distro (apt, dnf, pacman, Flatpak) — é o caminho \
+                         oficial e atualizado. A lista abaixo serve de referência do que procurar.")
+                        .size(13.0).color(TEXTO2));
+                });
+            ui.add_space(10.0);
+        } else {
+            if self.winget.is_none() && !self.winget_carregando {
+                self.winget_carregando = true;
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                std::thread::spawn(move || {
+                    let disponivel = engine::winget_disponivel();
+                    let instalados: HashSet<String> = if disponivel {
+                        let saida = engine::winget_listar().unwrap_or_default();
+                        catalog::INSTALADORES.iter()
+                            .filter(|i| saida.split_whitespace().any(|t| t == i.id))
+                            .map(|i| i.id.to_string())
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
+                    enviar(&tx, &ctx, Msg::Winget(disponivel, instalados));
+                });
+            }
+            match &self.winget {
+                None => {
+                    ui.horizontal(|ui| {
+                        spinner_arco(ui);
+                        ui.label(RichText::new("Verificando o winget e o que já está instalado…")
+                            .size(13.0).color(TEXTO2));
+                    });
+                }
+                Some((false, _)) => {
+                    egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
+                        .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("winget não encontrado neste PC").size(15.0).strong().color(AVISO));
+                            ui.label(RichText::new(
+                                "Ele vem com o App Installer da Microsoft Store. Instale por lá (caminho oficial) \
+                                 e reabra o BananaOptimizer. Não baixamos winget de site de terceiro.")
+                                .size(13.0).color(TEXTO2));
+                            ui.hyperlink_to("Abrir App Installer na Microsoft Store",
+                                "https://apps.microsoft.com/detail/9nblggh4nns1");
+                        });
+                }
+                Some((true, _)) => {}
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if botao_secundario(ui, "Conjunto Pós-formatação", !self.ocupado).clicked() {
+                    self.inst_sel = catalog::INSTALADORES.iter()
+                        .filter(|i| i.pos_formatacao).map(|i| i.id).collect();
+                }
+                if botao_secundario(ui, "Limpar", !self.ocupado).clicked() {
+                    self.inst_sel.clear();
+                }
+                let winget_ok = matches!(&self.winget, Some((true, _)));
+                if botao_principal(ui,
+                    &format!("Conferir e instalar ({})", self.inst_sel.len()),
+                    winget_ok && !self.inst_sel.is_empty() && !self.ocupado).clicked() {
+                    self.confirmar_instalar = true;
+                }
+            });
+            ui.add_space(8.0);
+        }
+        let instalados: HashSet<String> = match &self.winget {
+            Some((_, s)) => s.clone(),
+            None => HashSet::new(),
+        };
+        let mut grupo_atual = "";
+        for inst in catalog::INSTALADORES {
+            if inst.grupo != grupo_atual {
+                grupo_atual = inst.grupo;
+                ui.add_space(8.0);
+                ui.label(RichText::new(grupo_atual).size(15.0).strong().color(TEXTO));
+                ui.add_space(4.0);
+            }
+            let ja = instalados.contains(inst.id);
+            let selecionado = self.inst_sel.contains(inst.id);
+            egui::Frame::default()
+                .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
+                .stroke(Stroke::new(1.0_f32, if selecionado { ACENTO } else { BORDA }))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::same(12.0))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let mut marcado = selecionado;
+                        let pode = engine::sistema_atual() == Sistema::Windows && !self.ocupado;
+                        if ui.add_enabled(pode, egui::Checkbox::new(&mut marcado, "")).changed() {
+                            if marcado {
+                                self.inst_sel.insert(inst.id);
+                            } else {
+                                self.inst_sel.remove(inst.id);
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(inst.nome).size(15.0).strong().color(TEXTO));
+                                if ja { etiqueta(ui, "já instalado", SUCESSO); }
+                                if inst.pos_formatacao { etiqueta(ui, "pós-formatação", INFO); }
+                            });
+                            ui.label(RichText::new(inst.serve).size(13.0).color(TEXTO2));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("winget: {}", inst.id))
+                                    .size(11.0).color(MUTED).monospace());
+                                ui.hyperlink_to("site oficial", inst.fonte);
+                            });
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        // Drivers: só caminho oficial.
+        ui.add_space(14.0);
+        ui.label(RichText::new("Drivers").size(15.0).strong().color(TEXTO));
+        ui.label(RichText::new(
+            "Driver se baixa do fabricante ou pelo Windows Update — nunca de \"atualizador de driver\" \
+             genérico, que troca driver bom por errado e é porta de entrada de propaganda/malware. \
+             Por isso aqui só há atalhos oficiais, sem download por dentro do programa.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to("Windows Update (Configurações)", "ms-settings:windowsupdate");
+            ui.hyperlink_to("NVIDIA — drivers oficiais", "https://www.nvidia.com/en-us/drivers/");
+            ui.hyperlink_to("AMD — drivers oficiais", "https://www.amd.com/en/support/download/drivers.html");
+            ui.hyperlink_to("Intel — drivers oficiais", "https://www.intel.com/content/www/us/en/download-center/home.html");
+        });
+    }
+
+    fn tela_configuracao(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Configuração",
+            "Inicialização, serviços, energia, disco e apps pré-instalados.");
+        ui.label(RichText::new("Programas que abrem ao ligar").size(15.0).strong().color(TEXTO));
+        ui.label(RichText::new(
+            "Desligar aqui não desinstala nada. É o maior ganho real de tempo de boot.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(8.0);
         if self.inicializacao.is_none() {
             if !self.carregando_inicializacao {
                 self.carregando_inicializacao = true;
-                let tx = self.tx.clone();
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send(Msg::Inicializacao(engine::inicializacao_listar()));
+                    enviar(&tx, &ctx, Msg::Inicializacao(engine::inicializacao_listar()));
                 });
             }
-            ui.label(RichText::new("Carregando…").color(TEXTO2));
-            return;
-        }
-        match self.inicializacao.clone().unwrap() {
-            Err(e) => {
-                ui.label(RichText::new(format!("Não consegui listar: {e}")).color(VERMELHO));
-            }
-            Ok(lista) if lista.is_empty() => {
-                ui.label(RichText::new("Nenhum programa na inicialização do usuário. Boot limpo.")
-                    .size(14.0).color(TEXTO2));
-            }
-            Ok(lista) => {
-                ui.label(RichText::new(format!("{} programa(s) na inicialização", lista.len()))
-                    .size(13.5).color(TEXTO3));
-                ui.add_space(10.0);
-                for (nome, detalhe) in lista {
-                    egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                        .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(14.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_max_width(ui.available_width() - 170.0);
-                                    ui.label(RichText::new(&nome).size(15.0).strong().color(TEXTO));
-                                    ui.label(RichText::new(&detalhe).size(12.0).color(TEXTO3));
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if botao_secundario(ui, "Não iniciar com o PC", true).clicked() {
-                                        let tx = self.tx.clone();
-                                        let nome2 = nome.clone();
-                                        std::thread::spawn(move || {
-                                            let msg = engine::inicializacao_desativar(&nome2)
-                                                .unwrap_or_else(|e| format!("Falhou: {e}"));
-                                            let _ = tx.send(Msg::Aviso(msg));
-                                        });
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                spinner_arco(ui);
+                ui.label(RichText::new("Carregando…").color(TEXTO2));
+            });
+        } else {
+            match self.inicializacao.clone().unwrap_or(Err("erro".into())) {
+                Err(e) => {
+                    ui.label(RichText::new(format!("Não consegui listar: {e}")).color(ERRO));
                 }
-                ui.label(RichText::new(
-                    "Desativou algo e quer voltar? O comando fica guardado no backup; \
-                     peça para reativar pelo terminal: inicializacao ativar \"nome\".",
-                ).size(12.5).color(TEXTO3));
-            }
-        }
-    }
-
-    fn tela_limpeza_apps(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Limpeza e aplicativos",
-            "Primeiro a prévia mostra o tamanho. Nada é apagado sem você confirmar na simulação.");
-        ui.label(RichText::new("Não limpamos o registro do Windows: isso não deixa o PC mais rápido e pode causar problema.")
-            .size(13.0).color(AMBAR));
-        ui.add_space(12.0);
-        let limpeza: Vec<&'static Item> = self.itens_compativeis().into_iter()
-            .filter(|i| i.categoria == "Limpeza e espaço" || i.id.contains("limpeza") || i.id.contains("journal") || i.id.contains("flatpak"))
-            .collect();
-        for item in limpeza {
-            self.cartao_item(ui, item);
-        }
-        if engine::sistema_atual() == catalog::Sistema::Windows {
-            ui.add_space(14.0);
-            ui.label(RichText::new("Apps pré-instalados removíveis (debloat)").size(17.0).strong().color(AMARELO));
-            ui.label(RichText::new("Remover é risco médio: para voltar, só reinstalando pela Microsoft Store. Um a um, sem lista cega.")
-                .size(13.5).color(TEXTO2));
-            ui.add_space(10.0);
-            if self.debloat.is_none() {
-                if !self.carregando_debloat {
-                    self.carregando_debloat = true;
-                    let tx = self.tx.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Msg::Debloat(engine::debloat_instalados()));
-                    });
-                }
-                ui.label(RichText::new("Procurando apps instalados…").color(TEXTO2));
-                return;
-            }
-            match self.debloat.clone().unwrap() {
-                Err(e) => { ui.label(RichText::new(format!("Não consegui listar: {e}")).color(VERMELHO)); }
                 Ok(lista) if lista.is_empty() => {
-                    ui.label(RichText::new("Nenhum app da lista segura está instalado. PC já limpo nesse ponto.")
+                    ui.label(RichText::new("Nenhum programa na inicialização do usuário. Boot limpo.")
                         .size(14.0).color(TEXTO2));
                 }
                 Ok(lista) => {
-                    for (pacote, nome) in lista {
-                        egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                            .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(14.0))
+                    for (nome, detalhe) in lista {
+                        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_top(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(nome).size(15.0).strong().color(TEXTO));
-                                        ui.label(RichText::new(pacote).size(12.0).color(TEXTO3));
+                                        ui.set_max_width((ui.available_width() - 190.0).max(120.0));
+                                        ui.label(RichText::new(&nome).size(14.0).strong().color(TEXTO));
+                                        ui.label(RichText::new(&detalhe).size(11.0).color(MUTED).monospace());
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if self.confirmar_remover == Some(pacote) {
-                                            if botao_principal(ui, "Remover de verdade", true).clicked() {
-                                                self.confirmar_remover = None;
-                                                let tx = self.tx.clone();
-                                                std::thread::spawn(move || {
-                                                    let msg = engine::debloat_remover(pacote)
-                                                        .unwrap_or_else(|e| format!("Falhou: {e}"));
-                                                    let _ = tx.send(Msg::Aviso(msg));
-                                                });
-                                            }
-                                            if ui.small_button("Cancelar").clicked() {
-                                                self.confirmar_remover = None;
-                                            }
-                                        } else if botao_secundario(ui, "Remover", true).clicked() {
-                                            self.confirmar_remover = Some(pacote);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                        if botao_secundario(ui, "Não iniciar com o PC", !self.ocupado).clicked() {
+                                            self.ocupado = true;
+                                            self.terminal_aberto = true;
+                                            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                                            std::thread::spawn(move || {
+                                                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                                                let mut cb = move |ev: Evento| {
+                                                    let (tag, texto) = tag_evento(ev);
+                                                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                                                };
+                                                let msg = engine::inicializacao_desativar_com_eventos(&nome, &mut cb)
+                                                    .unwrap_or_else(|e| format!("Falhou: {e}"));
+                                                enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
+                                                enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                                            });
                                         }
                                     });
                                 });
                             });
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
+                    }
+                }
+            }
+            // Reativar pelo backup
+            let guardados: Vec<String> = self.backup_cache.keys()
+                .filter_map(|k| k.strip_prefix("startup:").map(|s| s.to_string()))
+                .collect();
+            if !guardados.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Desativados por aqui (dá para reativar)").size(13.0).strong().color(TEXTO));
+                for nome in guardados {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&nome).size(13.0).color(TEXTO2));
+                        if ui.add_enabled(!self.ocupado, egui::Button::new("Reativar").small()).clicked() {
+                            self.ocupado = true;
+                            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                            std::thread::spawn(move || {
+                                let msg = engine::inicializacao_ativar(&nome)
+                                    .unwrap_or_else(|e| format!("Falhou: {e}"));
+                                enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
+                                enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        ui.add_space(16.0);
+        ui.label(RichText::new("Serviços, energia e disco").size(15.0).strong().color(TEXTO));
+        ui.label(RichText::new(
+            "Serviço vai para Manual, nunca Desativado. SSD recebe só TRIM; HD, desfragmentação oficial.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(8.0);
+        let itens: Vec<&'static Item> = self.compativeis.iter()
+            .filter(|i| i.categoria == "Serviços" || i.categoria == "Energia")
+            .copied().collect();
+        self.lista_itens(ui, itens, true);
+        if engine::sistema_atual() == Sistema::Windows {
+            ui.add_space(14.0);
+            ui.label(RichText::new("Apps pré-instalados removíveis (debloat)").size(15.0).strong().color(TEXTO));
+            ui.label(RichText::new(
+                "Remover é risco médio: para voltar, só reinstalando pela Microsoft Store. Um a um, sem lista cega.")
+                .size(13.0).color(TEXTO2));
+            ui.add_space(8.0);
+            if self.debloat.is_none() {
+                if !self.carregando_debloat {
+                    self.carregando_debloat = true;
+                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                    std::thread::spawn(move || {
+                        enviar(&tx, &ctx, Msg::Debloat(engine::debloat_instalados()));
+                    });
+                }
+                ui.horizontal(|ui| {
+                    spinner_arco(ui);
+                    ui.label(RichText::new("Procurando apps instalados…").color(TEXTO2));
+                });
+            } else {
+                match self.debloat.clone().unwrap_or(Err("erro".into())) {
+                    Err(e) => {
+                        ui.label(RichText::new(format!("Não consegui listar: {e}")).color(ERRO));
+                    }
+                    Ok(lista) if lista.is_empty() => {
+                        ui.label(RichText::new("Nenhum app da lista segura está instalado.")
+                            .size(14.0).color(TEXTO2));
+                    }
+                    Ok(lista) => {
+                        for (pacote, nome) in lista {
+                            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(nome).size(14.0).strong().color(TEXTO));
+                                            ui.label(RichText::new(pacote).size(11.0).color(MUTED).monospace());
+                                        });
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                            if self.confirmar_remover == Some(pacote) {
+                                                if botao_principal(ui, "Remover de verdade", !self.ocupado).clicked() {
+                                                    self.confirmar_remover = None;
+                                                    self.ocupado = true;
+                                                    self.terminal_aberto = true;
+                                                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                                                    std::thread::spawn(move || {
+                                                        let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                                                        let mut cb = move |ev: Evento| {
+                                                            let (tag, texto) = tag_evento(ev);
+                                                            enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+                                                        };
+                                                        let msg = engine::debloat_remover_com_eventos(pacote, &mut cb)
+                                                            .unwrap_or_else(|e| format!("Falhou: {e}"));
+                                                        enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
+                                                        enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                                                    });
+                                                }
+                                                if ui.small_button("Cancelar").clicked() {
+                                                    self.confirmar_remover = None;
+                                                }
+                                            } else if botao_secundario(ui, "Remover", !self.ocupado).clicked() {
+                                                self.confirmar_remover = Some(pacote);
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(6.0);
+                        }
                     }
                 }
             }
         }
     }
 
-    fn tela_backup(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Backup e desfazer",
-            "Cada aplicação guarda o estado anterior antes de mudar qualquer coisa.");
-        let store = backup::load();
-        egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(16.0))
+    fn tela_atualizacoes(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Atualizações",
+            "Pausar com prazo e política oficial — nunca matar serviço no escuro.");
+        egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
+            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
-                ui.label(RichText::new(format!("Arquivo de backup: {}", backup::backup_path().display()))
+                ui.label(RichText::new("Aviso importante").size(15.0).strong().color(AVISO));
+                ui.label(RichText::new(
+                    "Pausar ou desativar atualização atrasa correção de segurança. A pausa aqui tem \
+                     prazo (35 dias) e volta sozinha; o resto só use se você confere update manualmente. \
+                     Nenhum destes itens entra em preset.")
                     .size(13.0).color(TEXTO2));
-                ui.label(RichText::new(if store.is_empty() {
+                ui.hyperlink_to("Abrir Windows Update nas Configurações", "ms-settings:windowsupdate");
+            });
+        ui.add_space(12.0);
+        if engine::sistema_atual() != Sistema::Windows {
+            ui.label(RichText::new(
+                "No Linux, atualização é pelo gerenciador da distro — não pausamos nada por aqui.")
+                .size(14.0).color(TEXTO2));
+            return;
+        }
+        let itens: Vec<&'static Item> = self.compativeis.iter()
+            .filter(|i| i.categoria == "Atualizações").copied().collect();
+        self.lista_itens(ui, itens, false);
+    }
+
+    fn tela_correcoes(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Correções",
+            "Reparos oficiais da Microsoft e faxina estreita de registro, com simulação e terminal.");
+        ui.label(RichText::new(
+            "Nada de script copiado de utilitário de terceiro: SFC, DISM, wsreset e netsh são \
+             ferramentas do próprio Windows. Registro aqui é só histórico/MRU e Run inválido, \
+             com backup exportado — ganho de desempenho praticamente nenhum, e dizemos isso.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(10.0);
+        let itens: Vec<&'static Item> = self.compativeis.iter()
+            .filter(|i| i.categoria == "Correções" || i.id == "limpeza-update-cache")
+            .copied().collect();
+        self.lista_itens(ui, itens, false);
+    }
+
+    fn tela_backup(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "Backup e desfazer",
+            "Cada aplicação guarda o estado anterior antes de mudar qualquer coisa.");
+        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new(format!("Arquivo: {}", backup::backup_path().display()))
+                    .size(13.0).color(TEXTO2));
+                ui.label(RichText::new(if self.backup_cache.is_empty() {
                     "Vazio: nenhuma alteração aplicada por este programa ainda.".to_string()
                 } else {
-                    format!("{} registro(s) guardado(s) para desfazer.", store.len())
+                    format!("{} registro(s) guardado(s) para desfazer.", self.backup_cache.len())
                 }).size(14.0).color(TEXTO));
             });
-        ui.add_space(14.0);
-        if !store.is_empty() {
+        ui.add_space(12.0);
+        if !self.backup_cache.is_empty() {
             if self.confirmar_desfazer_tudo {
                 ui.label(RichText::new("Voltar tudo ao estado anterior ao BananaOptimizer?")
-                    .size(14.0).color(AMBAR).strong());
+                    .size(14.0).color(AVISO).strong());
                 ui.horizontal(|ui| {
-                    if botao_principal(ui, "Sim, desfazer tudo", true).clicked() {
+                    if botao_principal(ui, "Sim, desfazer tudo", !self.ocupado).clicked() {
                         self.confirmar_desfazer_tudo = false;
-                        self.aplicando = true;
-                        self.progresso = vec!["Desfazendo tudo…".into()];
-                        let tx = self.tx.clone();
-                        std::thread::spawn(move || {
-                            let mut n = 0;
-                            let mut falhas = 0;
-                            for item in catalog::CATALOGO.iter()
-                                .filter(|i| engine::compativel(i) && engine::tem_backup(i))
-                            {
-                                match engine::desfazer(item) {
-                                    Ok(_) => n += 1,
-                                    Err(_) => falhas += 1,
-                                }
-                            }
-                            let _ = tx.send(Msg::FimAplicacao(if falhas == 0 {
-                                format!("Desfazer concluído: {n} item(ns) voltaram ao estado anterior.")
-                            } else {
-                                format!("Desfazer parcial: {n} item(ns) voltaram, {falhas} falharam (o backup deles continua guardado).")
-                            }));
-                        });
+                        // tem_backup lê o arquivo uma vez por item aqui (clique, não frame).
+                        let ids: Vec<&'static str> = self.compativeis.iter()
+                            .filter(|i| engine::tem_backup(i)).map(|i| i.id).collect();
+                        self.desfazer_ids(ids, "Desfazendo tudo");
                     }
                     if ui.small_button("Cancelar").clicked() {
                         self.confirmar_desfazer_tudo = false;
                     }
                 });
-            } else if botao_secundario(ui, "Desfazer tudo", true).clicked() {
+            } else if botao_secundario(ui, "Desfazer tudo", !self.ocupado).clicked() {
                 self.confirmar_desfazer_tudo = true;
             }
-            ui.add_space(16.0);
-            ui.label(RichText::new("Registros guardados").size(16.0).strong().color(TEXTO));
+            ui.add_space(14.0);
+            ui.label(RichText::new("Registros guardados").size(15.0).strong().color(TEXTO));
             ui.add_space(6.0);
-            for (chave, valor) in &store {
-                ui.label(RichText::new(format!("{chave} = {valor}")).size(12.0).color(TEXTO3).monospace());
+            for (chave, valor) in &self.backup_cache {
+                ui.label(RichText::new(format!("{chave} = {valor}"))
+                    .size(12.5).color(MUTED).monospace());
             }
         }
     }
 
     fn tela_sobre(&mut self, ui: &mut egui::Ui) {
-        self.cabecalho(ui, "Sobre e limites",
+        cabecalho(ui, "Sobre e limites",
             "O que o BananaOptimizer faz — e o que ele se recusa a fazer.");
-        ui.label(RichText::new(format!("Versão {} • leve, portátil, sem instalador, sem conta, sem telemetria.",
-            env!("CARGO_PKG_VERSION"))).size(14.0).color(TEXTO2));
-        ui.add_space(14.0);
-        ui.label(RichText::new("O que não fazemos, e por quê").size(17.0).strong().color(VERMELHO));
+        ui.label(RichText::new(format!(
+            "Versão {} • leve, portátil, sem instalador, sem conta, sem telemetria. {} opções neste catálogo.",
+            env!("CARGO_PKG_VERSION"), catalog::CATALOGO.len()))
+            .size(14.0).color(TEXTO2));
+        ui.add_space(12.0);
+        ui.label(RichText::new("O que não fazemos, e por quê").size(15.0).strong().color(TEXTO));
         ui.add_space(8.0);
         for (mito, motivo) in catalog::NAO_FAZ {
-            egui::Frame::default().fill(CARTAO).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(14.0))
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(*mito).size(15.0).strong().color(TEXTO));
-                    ui.label(RichText::new(*motivo).size(13.5).color(TEXTO2));
+                    ui.label(RichText::new(*mito).size(14.0).strong().color(TEXTO));
+                    ui.label(RichText::new(*motivo).size(13.0).color(TEXTO2));
                 });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+        }
+    }
+}
+
+impl App {
+    fn painel_terminal(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Terminal — comandos reais que o programa executa")
+                .size(13.0).strong().color(TEXTO));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Fechar").clicked() {
+                    self.terminal_aberto = false;
+                }
+                if ui.small_button("Limpar vista").clicked() {
+                    self.terminal.clear();
+                }
+                if ui.small_button("Copiar log").clicked() {
+                    let texto: Vec<String> = self.terminal.iter()
+                        .map(|l| format!("[{}] {} {}", l.tag, l.tempo, l.texto)).collect();
+                    ui.ctx().copy_text(texto.join("\n"));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        egui::Frame::default().fill(TERM_FUNDO).stroke(Stroke::new(1.0_f32, BORDA))
+            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        if self.terminal.is_empty() {
+                            ui.label(RichText::new(
+                                "Nada executado ainda. Simule ou aplique algo: cada comando aparece aqui.")
+                                .size(12.5).color(TERM_DIM).monospace());
+                        }
+                        for linha in &self.terminal {
+                            let cor_tag = match linha.tag {
+                                "OK" => SUCESSO,
+                                "ERRO" => ERRO,
+                                "CMD" => ACENTO,
+                                "SIM" => INFO,
+                                _ => AVISO,
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new(format!("[{}]", linha.tag))
+                                    .size(12.5).color(cor_tag).monospace().strong());
+                                ui.label(RichText::new(&linha.tempo)
+                                    .size(12.5).color(TERM_DIM).monospace());
+                                ui.label(RichText::new(&linha.texto)
+                                    .size(12.5).color(TERM_TEXTO).monospace());
+                            });
+                        }
+                    });
+            });
+    }
+
+    fn janela_simulacao(&mut self, ctx: &egui::Context) {
+        let Some(sim) = &self.simulacao else { return };
+        // Dados copiados para não segurar borrow durante os cliques.
+        let ids = sim.ids.clone();
+        let linhas = sim.linhas.clone();
+        let preset_id = sim.preset;
+        let ja_ativas = sim.ja_ativas.clone();
+        let avisos = sim.avisos.clone();
+        let mut fechar = false;
+        let mut aplicar = false;
+        let mut alternar_extra: Option<&'static str> = None;
+        let largura = (ctx.screen_rect().width() - 32.0).clamp(320.0, 760.0);
+        egui::Window::new("Confira antes de aplicar")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(largura)
+            .max_width(largura)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                etiqueta(ui, "SIMULAÇÃO — nada foi alterado", INFO);
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!(
+                    "{} alteração(ões) congeladas nesta lista. O backup do estado anterior é criado antes de aplicar.",
+                    ids.len())).size(13.0).color(TEXTO2));
+                for aviso in &avisos {
+                    ui.label(RichText::new(aviso).size(13.0).color(AVISO));
+                }
+                if !ja_ativas.is_empty() {
+                    let nomes: Vec<&str> = ja_ativas.iter()
+                        .filter_map(|id| catalog::buscar(id)).map(|i| i.nome).collect();
+                    ui.label(RichText::new(format!(
+                        "Já ativas (fora da seleção): {}", nomes.join("; ")))
+                        .size(12.0).color(MUTED));
+                }
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    for (id, linhas_item) in &linhas {
+                        if let Some(item) = catalog::buscar(id) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(item.nome).size(14.0).strong().color(TEXTO));
+                                etiqueta(ui, item.risco.rotulo(),
+                                    if item.risco == Risco::Seguro { SUCESSO } else { AVISO });
+                                if item.admin { etiqueta(ui, "administrador", AVISO); }
+                            });
+                            for linha in linhas_item {
+                                ui.label(RichText::new(linha).size(12.5).color(TEXTO2).monospace());
+                            }
+                            ui.add_space(8.0);
+                        }
+                    }
+                });
+                if let Some(pid) = preset_id {
+                    if let Some(def) = catalog::preset_def(pid) {
+                        let extras: Vec<&'static Item> = def.extras.iter()
+                            .filter_map(|id| catalog::buscar(id))
+                            .filter(|i| engine::compativel(i)).collect();
+                        if !extras.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new(
+                                "Extras de risco médio (nunca pré-marcados — opte um a um)")
+                                .size(13.0).strong().color(AVISO));
+                            for item in extras {
+                                let mut marcado = ids.contains(&item.id);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.checkbox(&mut marcado, "").changed() {
+                                        alternar_extra = Some(item.id);
+                                    }
+                                    ui.label(RichText::new(item.nome).size(13.0).color(TEXTO));
+                                    etiqueta(ui, "risco médio", AVISO);
+                                });
+                                ui.label(RichText::new(format!("Aviso: {}", item.aviso))
+                                    .size(11.0).color(MUTED));
+                            }
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if botao_principal(ui, "Aplicar agora", !self.ocupado).clicked() {
+                        aplicar = true;
+                    }
+                    if botao_secundario(ui, "Voltar e ajustar", true).clicked() {
+                        fechar = true;
+                    }
+                });
+            });
+        if let Some(extra) = alternar_extra {
+            let mut novos = ids.clone();
+            if novos.contains(&extra) {
+                novos.retain(|id| *id != extra);
+                self.selecionados.remove(extra);
+            } else {
+                novos.push(extra);
+                self.selecionados.insert(extra);
+            }
+            self.simulacao = None;
+            self.simular_ids(novos, preset_id, ja_ativas, avisos);
+        } else if fechar {
+            self.simulacao = None;
+        } else if aplicar {
+            self.aplicar_ids(ids);
+        }
+    }
+
+    fn janela_instalar(&mut self, ctx: &egui::Context) {
+        if !self.confirmar_instalar {
+            return;
+        }
+        let mut ids: Vec<&'static str> = self.inst_sel.iter().copied().collect();
+        ids.sort_unstable();
+        let mut fechar = false;
+        let mut instalar = false;
+        let largura = (ctx.screen_rect().width() - 32.0).clamp(320.0, 680.0);
+        egui::Window::new("Confira antes de instalar")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(largura)
+            .max_width(largura)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(format!(
+                    "{} programa(s), um a um pelo winget. Falhar um não para os outros; dá para cancelar entre programas.",
+                    ids.len())).size(13.0).color(TEXTO2));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for id in &ids {
+                        if let Some(inst) = catalog::INSTALADORES.iter().find(|i| i.id == *id) {
+                            ui.label(RichText::new(inst.nome).size(14.0).strong().color(TEXTO));
+                            ui.label(RichText::new(format!(
+                                "winget install --id {} -e --silent --accept-package-agreements --accept-source-agreements",
+                                inst.id)).size(12.5).color(TEXTO2).monospace());
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if botao_principal(ui, "Instalar agora", !self.ocupado).clicked() {
+                        instalar = true;
+                    }
+                    if botao_secundario(ui, "Voltar", true).clicked() {
+                        fechar = true;
+                    }
+                });
+            });
+        if fechar {
+            self.confirmar_instalar = false;
+        } else if instalar {
+            self.instalar_ids(ids);
         }
     }
 }
@@ -819,211 +1718,254 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tratar_mensagens();
-        if self.aplicando || self.simulando || !self.estados_prontos {
+        if self.ocupado || self.simulando {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        let largura = ctx.screen_rect().width();
+        let modal_aberto = self.simulacao.is_some() || self.confirmar_instalar;
 
-        // Barra superior
-        egui::TopBottomPanel::top("topo").exact_height(58.0)
-            .frame(egui::Frame::default().fill(BARRA).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
+        // Topo: assinatura + busca sempre visível + terminal
+        egui::TopBottomPanel::top("topo")
+            .frame(egui::Frame::default().fill(LATERAL)
+                .inner_margin(egui::Margin::symmetric(14.0, 8.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    logo_banana(ui);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("BananaOptimizer").size(16.0).strong().color(TEXTO));
-                        ui.label(RichText::new(format!("v{} • leve, portátil, reversível", env!("CARGO_PKG_VERSION")))
-                            .size(11.5).color(TEXTO3));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tem_backup = !backup::load().is_empty();
-                        etiqueta(ui,
-                            if tem_backup { "backup ativo" } else { "nenhum backup ainda" },
-                            if tem_backup { VERDE } else { AMBAR },
-                            if tem_backup { VERDE_FUNDO } else { AMBAR_FUNDO });
-                        if self.eh_admin {
-                            etiqueta(ui, "administrador", AMARELO, Color32::from_rgb(0x2A, 0x24, 0x10));
-                        }
-                    });
-                });
-            });
-
-        // Rodapé de ações
-        egui::TopBottomPanel::bottom("rodape").exact_height(68.0)
-            .frame(egui::Frame::default().fill(BARRA).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let texto = if self.aplicando {
-                        "Aplicando…".to_string()
-                    } else if self.simulando {
-                        "Simulando… nada foi alterado ainda".to_string()
-                    } else if self.selecionados.is_empty() {
-                        "Nenhuma alteração selecionada".to_string()
-                    } else {
-                        let reiniciar = self.selecionados.iter()
-                            .filter(|id| catalog::buscar(id).map(|i| i.reiniciar).unwrap_or(false))
-                            .count();
-                        format!("{} alteração(ões) selecionada(s){}",
-                            self.selecionados.len(),
-                            if reiniciar > 0 { format!(" • {reiniciar} pode(m) pedir reiniciar") } else { String::new() })
-                    };
-                    ui.label(RichText::new(texto).size(13.5).color(TEXTO2));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let pode = !self.selecionados.is_empty() && !self.aplicando && !self.simulando;
-                        if botao_principal(ui, "Simular alterações", pode).clicked() {
-                            self.simular_selecionados();
-                        }
-                        if botao_secundario(ui, "Limpar seleção", pode).clicked() {
-                            self.selecionados.clear();
-                            self.simulacao = None;
-                        }
-                    });
-                });
-            });
-
-        // Barra lateral
-        egui::SidePanel::left("lateral").exact_width(232.0).resizable(false)
-            .frame(egui::Frame::default().fill(LATERAL).inner_margin(egui::Margin::same(12.0)))
-            .show(ctx, |ui| {
-                let itens: [(Tela, &str); 6] = [
-                    (Tela::Inicio, "Início"),
-                    (Tela::Otimizacoes, "Otimizações"),
-                    (Tela::Inicializacao, "Inicialização"),
-                    (Tela::LimpezaApps, "Limpeza e apps"),
-                    (Tela::Backup, "Backup e desfazer"),
-                    (Tela::Sobre, "Sobre e limites"),
-                ];
-                for (tela, nome) in itens {
-                    let ativo = self.tela == tela;
-                    let resp = egui::Frame::default()
-                        .fill(if ativo { Color32::from_rgb(0x1C, 0x21, 0x15) } else { Color32::TRANSPARENT })
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(184.0);
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 18.0), egui::Sense::hover());
-                                if ativo {
-                                    ui.painter().rect_filled(rect, Rounding::same(2.0), AMARELO);
-                                }
-                                ui.label(RichText::new(nome).size(14.5)
-                                    .color(if ativo { Color32::from_rgb(0xFF, 0xF8, 0xD6) } else { TEXTO2 })
-                                    .strong());
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
-                        self.tela = tela;
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.add_space(18.0);
-                egui::Frame::default().fill(Color32::from_rgb(0x14, 0x19, 0x10))
-                    .stroke(Stroke::new(1.0_f32, BORDA)).rounding(Rounding::same(12.0))
-                    .inner_margin(egui::Margin::same(12.0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Tudo acontece no seu PC").size(13.0).strong().color(TEXTO));
-                        ui.label(RichText::new("Sem conta e sem enviar seus dados.").size(12.0).color(TEXTO3));
-                    });
-            });
-
-        // Área principal
-        egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(FUNDO).inner_margin(egui::Margin::same(26.0)))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width(920.0);
-                    match self.tela {
-                        Tela::Inicio => self.tela_inicio(ui),
-                        Tela::Otimizacoes => self.tela_otimizacoes(ui),
-                        Tela::Inicializacao => self.tela_inicializacao(ui),
-                        Tela::LimpezaApps => self.tela_limpeza_apps(ui),
-                        Tela::Backup => self.tela_backup(ui),
-                        Tela::Sobre => self.tela_sobre(ui),
-                    }
-                });
-            });
-
-        // Janela de simulação
-        if let Some(simulacao) = self.simulacao.clone() {
-            let mut fechar = false;
-            let mut aplicar = false;
-            egui::Window::new("Confira antes de aplicar")
-                .collapsible(false)
-                .resizable(false)
-                .default_width(640.0)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(RichText::new("Isto é só uma simulação. Nada foi alterado ainda.")
-                        .size(14.0).color(AMARELO).strong());
-                    ui.label(RichText::new(format!(
-                        "{} alteração(ões). O backup do estado anterior é criado antes de aplicar.",
-                        simulacao.len())).size(13.5).color(TEXTO2));
-                    ui.add_space(10.0);
-                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                        for (id, linhas) in &simulacao {
-                            if let Some(item) = catalog::buscar(id) {
-                                ui.label(RichText::new(item.nome).size(14.5).strong().color(TEXTO));
-                                ui.label(RichText::new(format!("{} • ganho: {}", item.risco.rotulo(), item.ganho))
-                                    .size(12.5).color(TEXTO3));
-                                for linha in linhas {
-                                    ui.label(RichText::new(linha).size(12.0).color(TEXTO2).monospace());
-                                }
-                                ui.add_space(10.0);
-                            }
-                        }
-                    });
+                    logo(ui, 30.0);
                     ui.horizontal(|ui| {
-                        if botao_principal(ui, "Aplicar agora", true).clicked() {
-                            aplicar = true;
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new("Banana").size(16.0).strong().color(TEXTO));
+                        ui.label(RichText::new("Optimizer").size(16.0).color(MUTED));
+                    });
+                    if largura >= 820.0 {
+                        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(11.0).color(MUTED));
+                    }
+                    let busca_w = (largura * 0.32).clamp(100.0, 340.0);
+                    let resp = ui.add(egui::TextEdit::singleline(&mut self.busca)
+                        .hint_text("Buscar ajuste: jogo, rede, privacidade…")
+                        .desired_width(busca_w));
+                    if resp.changed() && !self.busca.is_empty() {
+                        self.tela = Tela::Ajustes;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let rotulo = if self.terminal_aberto { "Terminal ▾" } else { "Terminal ▸" };
+                        if botao_secundario(ui, rotulo, true).clicked() {
+                            self.terminal_aberto = !self.terminal_aberto;
                         }
-                        if botao_secundario(ui, "Voltar e ajustar", true).clicked() {
-                            fechar = true;
+                        if largura >= 820.0 && self.eh_admin == Some(true) {
+                            etiqueta(ui, "administrador", ACENTO);
+                        }
+                        if largura >= 820.0 && !self.backup_cache.is_empty() {
+                            etiqueta(ui, "backup ativo", SUCESSO);
                         }
                     });
                 });
-            if fechar {
-                self.simulacao = None;
-            }
-            if aplicar {
-                self.aplicar_selecionados();
-            }
+            });
+
+        // Janela estreita: navegação vira chips horizontais
+        if largura < 680.0 {
+            egui::TopBottomPanel::top("chips")
+                .frame(egui::Frame::default().fill(LATERAL)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (tela, nome, _) in TELAS {
+                                if ui.add_enabled(!self.ocupado && !modal_aberto,
+                                    egui::SelectableLabel::new(self.tela == tela, nome)).clicked() {
+                                    self.tela = tela;
+                                }
+                            }
+                        });
+                    });
+                });
         }
 
-        // Progresso
-        if self.aplicando {
-            egui::Window::new("Aplicando alterações")
-                .collapsible(false).resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        // Rodapé contextual: progresso ou ações da seleção
+        if self.progresso.is_some() || !self.selecionados.is_empty() {
+            egui::TopBottomPanel::bottom("rodape")
+                .frame(egui::Frame::default().fill(LATERAL)
+                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
                 .show(ctx, |ui| {
-                    ui.spinner();
-                    for linha in self.progresso.iter().rev().take(8).rev() {
-                        ui.label(RichText::new(linha).size(13.5).color(TEXTO2));
+                    if let Some(p) = self.progresso.clone() {
+                        ui.horizontal(|ui| {
+                            spinner_arco(ui);
+                            ui.label(RichText::new(format!(
+                                "{} — {}/{} • atual: {} • ✓ {} • ✗ {}",
+                                p.titulo, p.feitos, p.total, p.atual, p.ok, p.falhas))
+                                .size(13.0).color(TEXTO2));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if botao_secundario(ui, "Cancelar", true).clicked() {
+                                    self.cancelar.store(true, Ordering::SeqCst);
+                                    self.log("FIM",
+                                        "cancelamento pedido: o item atual termina, os próximos não rodam".into());
+                                }
+                            });
+                        });
+                        let fracao = if p.total > 0 {
+                            p.feitos as f32 / p.total as f32
+                        } else {
+                            0.0
+                        };
+                        ui.add(egui::ProgressBar::new(fracao).fill(ACENTO)
+                            .text(format!("{}/{}", p.feitos, p.total)));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            let reiniciar = self.selecionados.iter()
+                                .filter(|id| catalog::buscar(id).map(|i| i.reiniciar).unwrap_or(false))
+                                .count();
+                            ui.label(RichText::new(format!(
+                                "{} alteração(ões) selecionada(s){}",
+                                self.selecionados.len(),
+                                if reiniciar > 0 {
+                                    format!(" • {reiniciar} pode(m) pedir reiniciar")
+                                } else {
+                                    String::new()
+                                })).size(13.0).color(TEXTO2));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if botao_principal(ui, "Simular alterações",
+                                    !self.ocupado && !self.simulando && !modal_aberto).clicked() {
+                                    self.simular_selecionados();
+                                }
+                                if botao_secundario(ui, "Limpar seleção", !self.ocupado).clicked() {
+                                    self.selecionados.clear();
+                                    self.simulacao = None;
+                                }
+                            });
+                        });
                     }
                 });
         }
 
-        // Resultado
+        // Terminal: direito em janela larga, inferior nas outras
+        if self.terminal_aberto && largura >= 1500.0 {
+            egui::SidePanel::right("terminal")
+                .exact_width(420.0)
+                .resizable(false)
+                .frame(egui::Frame::default().fill(LATERAL)
+                    .inner_margin(egui::Margin::same(12.0)))
+                .show(ctx, |ui| self.painel_terminal(ui));
+        } else if self.terminal_aberto {
+            egui::TopBottomPanel::bottom("terminal")
+                .exact_height(240.0)
+                .frame(egui::Frame::default().fill(LATERAL)
+                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
+                .show(ctx, |ui| self.painel_terminal(ui));
+        }
+
+        // Lateral responsiva: 216 → 184 → rail 56 com tooltip
+        if largura >= 680.0 {
+            let (largura_lateral, rail) = if largura >= 1024.0 {
+                (216.0, false)
+            } else if largura >= 820.0 {
+                (184.0, false)
+            } else {
+                (56.0, true)
+            };
+            egui::SidePanel::left("lateral")
+                .exact_width(largura_lateral)
+                .resizable(false)
+                .frame(egui::Frame::default().fill(LATERAL)
+                    .inner_margin(egui::Margin::same(10.0)))
+                .show(ctx, |ui| {
+                    for (tela, nome, sigla) in TELAS {
+                        let ativo = self.tela == tela;
+                        let resp = egui::Frame::default()
+                            .fill(if ativo { ACENTO_FUNDO } else { Color32::TRANSPARENT })
+                            .rounding(Rounding::same(7.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(largura_lateral - 40.0);
+                                ui.horizontal(|ui| {
+                                    if rail {
+                                        // rail estreito: só a sigla, fundo marca a seleção
+                                    } else if ativo {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(16.0), egui::Sense::hover());
+                                        desenhar_arco(ui.painter(), rect.center(), 6.5, ACENTO, 0.0);
+                                    } else {
+                                        ui.add_space(16.0);
+                                    }
+                                    ui.label(RichText::new(if rail { sigla } else { nome })
+                                        .size(14.0)
+                                        .color(if ativo { TEXTO } else { TEXTO2 })
+                                        .strong());
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click())
+                            .on_hover_text(nome);
+                        if resp.clicked() && !self.ocupado && !modal_aberto {
+                            self.tela = tela;
+                        }
+                        ui.add_space(2.0);
+                    }
+                    if !rail {
+                        ui.add_space(16.0);
+                        egui::Frame::default().fill(SUPERFICIE)
+                            .stroke(Stroke::new(1.0_f32, BORDA))
+                            .rounding(Rounding::same(10.0))
+                            .inner_margin(egui::Margin::same(12.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Tudo acontece no seu PC")
+                                    .size(13.0).strong().color(TEXTO));
+                                ui.label(RichText::new("Sem conta e sem enviar seus dados.")
+                                    .size(11.0).color(MUTED));
+                            });
+                    }
+                });
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(FUNDO)
+                .inner_margin(egui::Margin::same(20.0)))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!modal_aberto, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_max_width(980.0);
+                        match self.tela {
+                            Tela::Inicio => self.tela_inicio(ui),
+                            Tela::Instaladores => self.tela_instaladores(ui),
+                            Tela::Ajustes => self.tela_ajustes(ui),
+                            Tela::Configuracao => self.tela_configuracao(ui),
+                            Tela::Atualizacoes => self.tela_atualizacoes(ui),
+                            Tela::Correcoes => self.tela_correcoes(ui),
+                            Tela::Backup => self.tela_backup(ui),
+                            Tela::Sobre => self.tela_sobre(ui),
+                        }
+                    });
+                });
+            });
+
+        self.janela_simulacao(ctx);
+        self.janela_instalar(ctx);
+
         if let Some(resultado) = self.resultado.clone() {
             let mut fechar = false;
+            let mut ver_backup = false;
+            let largura_janela = (largura - 32.0).clamp(300.0, 560.0);
             egui::Window::new("Resultado")
-                .collapsible(false).resizable(false)
-                .default_width(560.0)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(largura_janela)
+                .max_width(largura_janela)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(&resultado).size(14.5).color(TEXTO));
-                    ui.add_space(12.0);
+                    ui.label(RichText::new(&resultado).size(14.0).color(TEXTO));
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if botao_principal(ui, "Concluir", true).clicked() {
                             fechar = true;
                         }
                         if botao_secundario(ui, "Ver backup e desfazer", true).clicked() {
-                            self.tela = Tela::Backup;
-                            fechar = true;
+                            ver_backup = true;
                         }
                     });
                 });
+            if ver_backup {
+                self.tela = Tela::Backup;
+                fechar = true;
+            }
             if fechar {
                 self.resultado = None;
             }
@@ -1037,7 +1979,7 @@ pub fn run() -> i32 {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([960.0, 640.0])
+            .with_min_inner_size([640.0, 480.0])
             .with_title("BananaOptimizer"),
         ..Default::default()
     };
