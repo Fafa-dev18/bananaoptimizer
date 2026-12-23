@@ -1,112 +1,112 @@
 # BananaOptimizer
 
-Otimizador leve e portável para Windows e Linux, em Rust, **sem tweak milagroso**.
+Otimizador leve e portável para Windows e Linux, em Rust, **com interface
+gráfica** e **sem tweak milagroso**.
 
-Inspirado no espírito do Chris Titus Tech Windows Utility — separar o seguro do
-avançado, revisar item a item, criar ponto de restauração — mas com uma regra
-mais dura: **nenhum item entra sem explicação em português claro, ganho honesto
-declarado e desfazer testado**.
+Inspirado no espírito do Chris Titus Tech Windows Utility — separar o seguro
+do avançado, revisar item a item, criar ponto de restauração — mas com uma
+regra mais dura: **nenhum item entra sem explicação em português claro,
+ganho honesto declarado, risco e desfazer**.
 
-- **Executável único, sem instalador.** Zero dependências (~0,5 MB).
+- **Interface gráfica bonita e leve** (egui, tema escuro): abrir com dois
+  cliques, sem instalar nada. Executável único de ~5 MB, portátil.
+- **65 opções reais** organizadas por categoria, com busca e interruptor
+  por item. O interruptor só **seleciona**: nada muda antes da simulação.
+- **Simulação obrigatória:** você confere exatamente o que muda, valor a
+  valor, antes de aplicar.
 - **Backup antes de mexer:** o estado anterior de cada ajuste vai para
-  `banana-backup.json`, ao lado do executável (portátil de verdade).
-- **Simulação antes de aplicar:** você vê exatamente o que mudaria.
-- **Desfazer por item** ou de tudo, pelo backup.
+  `banana-backup.json`, ao lado do executável. Desfazer por item ou tudo.
 - **Ponto de restauração** do Windows criado antes de aplicar (quando possível).
+- **Terminal também:** todos os comandos continuam disponíveis para quem prefere.
 
-## O que ele faz
+## Como baixar e usar
 
-### Windows — seguros (presets)
-- Desligar sugestões, anúncios e apps instalados em silêncio
-- Privacidade básica: ID de publicidade, experiências personalizadas
-- Telemetria no mínimo suportado (sem prometer "zero" no Home, porque é mentira)
-- Modo de Jogo ligado (segura update/reinício durante o jogo)
-- Mouse sem aceleração (mira 1:1)
-- Mostrar extensões de arquivo e arquivos ocultos
-- Tirar Widgets/Chat da barra de tarefas
-- Plano de energia Alto Desempenho (ajuda nos 1% lows, não é FPS mágico)
-- Desligar compartilhamento P2P de updates (Delivery Optimization)
-- Limpeza de temporários **com prévia** de tamanho
-- Listar e desativar programas de inicialização (maior ganho real de boot)
-- Debloat identificável: lista apps pré-instalados removíveis e remove um a um
+Na aba **Releases** do repositório, baixe o executável da versão mais nova:
 
-### Windows — moderados (fora dos presets, um a um, com aviso)
-- Serviços pouco usados (Fax, Xbox, Mapas, Demo) em **Manual** — nunca Desativado
-- Desligar hibernação para liberar espaço no SSD
+- **Windows:** baixe `BananaOptimizer.exe`, dê **dois cliques** e a interface
+  abre. Para itens marcados "administrador", clique com o botão direito →
+  **Executar como administrador**.
+- **Linux:** baixe `BananaOptimizer-linux`, rode `chmod +x BananaOptimizer-linux`
+  e abra com dois cliques ou `./BananaOptimizer-linux`.
 
-### Linux — equivalente seguro, sem fingir paridade
-- Desligar animações do GNOME, mouse em perfil flat
-- Limpeza de `~/.cache` com prévia
-- Revisar e desativar autostart (`~/.config/autostart`)
+Na interface: escolha um conjunto pronto (**Essencial**, **Gamer** ou
+**Privacidade**) ou ligue os interruptores que quiser em **Otimizações**,
+clique em **Simular alterações**, confira a lista e só então **Aplicar agora**.
 
-## O que ele propositalmente NÃO faz
-
-Rode `bananaoptimizer nao-faz` para a lista completa. Resumo: não desativa
-Defender nem Windows Update, não limpa registro, não tem "limpador de RAM",
-não mexe em HPET/timers, não desfragmenta SSD, não apaga pagefile e não tem
-botão "otimizar tudo" sem lista. Cada um desses é mito ou quebra a máquina
-meses depois — o programa explica o porquê de cada um.
-
-## Como usar
-
-Baixe o zip portátil na aba **Releases** do repositório, extraia,
-abra o terminal na pasta extraída e rode:
+Pelo terminal, se preferir:
 
 ```powershell
 .\BananaOptimizer.exe simular gamer
+.\BananaOptimizer.exe aplicar gamer
+.\BananaOptimizer.exe desfazer-tudo
 ```
 
-No Linux, compile do código (abaixo) ou use o binário
-`BananaOptimizer-linux`: `chmod +x BananaOptimizer-linux` e depois
-`./BananaOptimizer-linux simular gamer`.
+## O que ele faz
 
-Ou compile do código:
+### Privacidade
+Desligar sugestões/anúncios/apps silenciosos, ID de publicidade, telemetria
+no mínimo suportado, histórico de atividades, coleta de digitação, pedidos
+de feedback, Copilot, busca do Iniciar sem web/Cortana, destaques da busca.
+
+### Jogos e desempenho
+Modo de Jogo, desligar gravação em segundo plano (Game DVR), mouse sem
+aceleração (mira 1:1), plano Alto Desempenho, tela cheia clássica, HAGS,
+Power Throttling, efeitos visuais no modo desempenho, sem transparência,
+menus sem atraso, sem atraso de inicialização, apps da Store sem segundo plano.
+
+### Sistema e interface
+Mostrar extensões/ocultos, tirar Widgets/Chat/busca/Visão de Tarefas da
+barra, modo escuro, barra à esquerda, segundos no relógio, "Finalizar
+tarefa" na barra, menu de contexto clássico, Explorer em Este Computador,
+sem recentes, sem propaganda do OneDrive, histórico Win+V, caminhos
+longos, status detalhado no boot, Num Lock, sem Teclas de Aderência.
+
+### Rede, energia, limpeza e serviços
+Não compartilhar updates P2P, limpar DNS, desligar LLMNR, hibernação off,
+USB sem suspensão, PCIe sem economia, limpeza com prévia (temporários do
+usuário e do Windows, miniaturas, cache de shaders, CrashDumps, cache do
+Windows Update, Lixeira), serviços pouco usados em **Manual** (nunca
+Desativado): Fax, Xbox, Mapas, SysMain, indexação, telemetria, impressora,
+Bluetooth, Registro Remoto.
+
+### Inicialização e debloat
+Listar e desativar programas que abrem ao ligar (maior ganho real de boot)
+e remover um a um apps pré-instalados da lista segura (Cortana, Bing,
+Clipchamp, Candy Crush etc.), sempre com confirmação.
+
+### Linux
+Animações do GNOME, mouse flat, modo escuro, busca sem provedores
+externos, limpeza de cache/miniaturas, enxugar journal, Flatpak sem uso,
+revisar autostart.
+
+## O que ele propositalmente NÃO faz
+
+Na interface, tela **Sobre e limites**; no terminal, `nao-faz`. Resumo:
+não desativa Defender nem Windows Update, não limpa registro, não tem
+"limpador de RAM", não mexe em HPET/timers, não desfragmenta SSD, não
+apaga pagefile, não desativa serviço (só Manual) e não tem botão
+"otimizar tudo" sem lista. Cada um desses é mito ou quebra a máquina
+meses depois — o programa explica o porquê de cada um.
+
+## Compilar do código
 
 ```bash
 cargo build --release
+cargo test
 ```
-
-Uso:
-
-```bash
-bananaoptimizer                  # menu interativo
-bananaoptimizer lista            # o que dá para fazer neste sistema
-bananaoptimizer ver game-mode    # explicação completa de um item
-bananaoptimizer simular gamer    # o que mudaria, sem aplicar
-bananaoptimizer aplicar gamer    # aplica com confirmação e backup
-bananaoptimizer desfazer game-mode
-bananaoptimizer desfazer-tudo
-bananaoptimizer inicializacao    # o que inicia com o sistema
-bananaoptimizer limpeza          # prévia; limpeza --aplicar apaga
-bananaoptimizer debloat          # apps removíveis instalados (Windows)
-bananaoptimizer ponto            # ponto de restauração (Windows)
-```
-
-Presets (só itens seguros): `essencial`, `gamer`, `privacidade`.
-Item que precisa de administrador avisa; abra o terminal como administrador
-para esses.
 
 ## Estrutura
 
 ```
-src/main.rs      interface (menu + comandos)
-src/catalog.rs   catálogo declarativo: cada item com risco, ganho e aviso
-src/engine.rs    detectar, simular, aplicar, desfazer
+src/main.rs      entrada: interface gráfica ou comandos de terminal
+src/gui.rs       interface gráfica egui (tema escuro, amarelo-banana)
+src/catalog.rs   catálogo: cada item com categoria, risco, ganho e aviso
+src/engine.rs    detectar estado, simular, aplicar, desfazer
 src/backup.rs    backup JSON do estado anterior
 ```
 
-As pastas `site/`, `portable/` e `packaging/` são da tentativa anterior e
-estão aposentadas. A pasta `app/` é só a entrada de build do workflow
-existente e aponta para o programa da raiz — o código de verdade é o da raiz.
-
-## Testes
-
-```bash
-cargo test
-```
-
-Cobrem integridade do catálogo (ids únicos, explicação completa, preset só
-com item seguro), ida e volta do backup JSON e medição/limpeza de pasta.
+A pasta `app/` é só a entrada de build do workflow de release existente e
+aponta para o programa da raiz — o código de verdade é o da raiz.
 
 ## Licença
 

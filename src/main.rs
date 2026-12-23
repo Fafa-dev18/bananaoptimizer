@@ -5,6 +5,7 @@
 mod backup;
 mod catalog;
 mod engine;
+mod gui;
 
 use catalog::{Item, Risco};
 use std::io::{BufRead, Write};
@@ -17,11 +18,13 @@ fn main() {
 
 fn executar(args: &[String]) -> i32 {
     if args.is_empty() {
-        return menu();
+        return gui::run();
     }
     let cmd = args[0].as_str();
     let resto: Vec<&str> = args[1..].iter().map(|s| s.as_str()).collect();
     let resultado: Result<(), String> = match cmd {
+        "gui" | "interface" => return gui::run(),
+        "menu" => return menu(),
         "lista" | "listar" => cmd_lista(resto.contains(&"--todos")),
         "ver" => resto.first().map(|id| cmd_ver(id)).unwrap_or_else(|| Err("uso: ver <id>".into())),
         "status" => cmd_status(resto.first().copied()),
@@ -55,7 +58,8 @@ fn executar(args: &[String]) -> i32 {
 fn ajuda() {
     println!("BananaOptimizer {} — leve, portável, reversível. Sem tweak milagroso.\n", env!("CARGO_PKG_VERSION"));
     println!("Uso: bananaoptimizer <comando>");
-    println!("  (sem comando)          menu interativo");
+    println!("  (sem comando)          abre a interface gráfica");
+    println!("  menu                   menu interativo no terminal");
     println!("  lista [--todos]        otimizações deste sistema (ou de todos)");
     println!("  ver <id>               explicação completa de um item");
     println!("  status [id]            o que já está aplicado");

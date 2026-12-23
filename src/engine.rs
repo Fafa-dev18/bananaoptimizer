@@ -3,7 +3,7 @@
 //! Linux via gsettings. Sem dependência externa.
 
 use crate::backup::{self, Store};
-use crate::catalog::{Acao, Item, Sistema};
+use crate::catalog::{Acao, Item, PastaLimpeza, Sistema, Valor};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,26 +35,54 @@ fn rodar(programa: &str, args: &[&str]) -> Result<String, String> {
 
 // ---------- Registro do Windows ----------
 
-/// Lê um REG_DWORD. None = valor não existe (padrão do Windows).
-pub fn reg_ler(chave: &str, nome: &str) -> Option<u32> {
-    let out = rodar("reg", &["query", chave, "/v", nome]).ok()?;
+/// Lê um valor do registro. None = não existe (padrão do Windows).
+/// Devolve "dword:N" ou "texto:..." para backup e comparação.
+pub fn reg_ler(chave: &str, nome: &str) -> Option<String> {
+    let out = if nome == "@" {
+        rodar("reg", &["query", chave, "/ve"]).ok()?
+    } else {
+        rodar("reg", &["query", chave, "/v", nome]).ok()?
+    };
     for linha in out.lines() {
         if linha.contains("REG_DWORD") {
             let hex = linha.split_whitespace().last()?;
-            let hex = hex.trim_start_matches("0x");
-            return u32::from_str_radix(hex, 16).ok();
+            let n = u32::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
+            return Some(format!("dword:{n}"));
+        }
+        if linha.contains("REG_SZ") || linha.contains("REG_EXPAND_SZ") {
+            let tipo = if linha.contains("REG_EXPAND_SZ") { "REG_EXPAND_SZ" } else { "REG_SZ" };
+            let valor = linha.splitn(2, tipo).nth(1).unwrap_or("").trim();
+            return Some(format!("texto:{valor}"));
         }
     }
     None
 }
 
-fn reg_gravar(chave: &str, nome: &str, valor: u32) -> Result<(), String> {
-    rodar("reg", &["add", chave, "/v", nome, "/t", "REG_DWORD", "/d", &valor.to_string(), "/f"])
-        .map(|_| ())
+fn valor_backup(v: Valor) -> String {
+    match v {
+        Valor::Dword(n) => format!("dword:{n}"),
+        Valor::Texto(t) => format!("texto:{t}"),
+    }
+}
+
+fn reg_gravar(chave: &str, nome: &str, valor: Valor) -> Result<(), String> {
+    let (tipo, dado) = match valor {
+        Valor::Dword(n) => ("REG_DWORD", n.to_string()),
+        Valor::Texto(t) => ("REG_SZ", t.to_string()),
+    };
+    if nome == "@" {
+        rodar("reg", &["add", chave, "/ve", "/t", tipo, "/d", &dado, "/f"]).map(|_| ())
+    } else {
+        rodar("reg", &["add", chave, "/v", nome, "/t", tipo, "/d", &dado, "/f"]).map(|_| ())
+    }
 }
 
 fn reg_apagar(chave: &str, nome: &str) -> Result<(), String> {
-    rodar("reg", &["delete", chave, "/v", nome, "/f"]).map(|_| ())
+    if nome == "@" {
+        rodar("reg", &["delete", chave, "/ve", "/f"]).map(|_| ())
+    } else {
+        rodar("reg", &["delete", chave, "/v", nome, "/f"]).map(|_| ())
+    }
 }
 
 // ---------- Estado / simulação ----------
@@ -70,9 +98,8 @@ pub fn simular(item: &Item) -> Vec<String> {
         Acao::Registro(valores) => {
             for v in *valores {
                 let atual = reg_ler(v.chave, v.nome)
-                    .map(|n| n.to_string())
                     .unwrap_or_else(|| "padrão (sem valor gravado)".into());
-                linhas.push(format!("{} \\ {} : {} -> {}", v.chave, v.nome, atual, v.valor));
+                linhas.push(format!("{} \\ {} : {} -> {}", v.chave, v.nome, atual, valor_backup(v.valor)));
             }
         }
         Acao::PlanoAltoDesempenho => {
@@ -86,19 +113,22 @@ pub fn simular(item: &Item) -> Vec<String> {
         Acao::HibernacaoOff => {
             linhas.push("hibernação: ligada -> desligada (apaga hiberfil.sys)".into());
         }
-        Acao::LimpezaTemporarios => {
-            let (n, bytes) = medir(&pasta_temp());
-            linhas.push(format!("apagaria {n} arquivos temporários ({}) de {}", humano(bytes), pasta_temp().display()));
+        Acao::Limpeza(pasta) => {
+            for dir in pastas_limpeza(*pasta) {
+                let (n, bytes) = medir(&dir);
+                linhas.push(format!("apagaria {n} arquivos ({}) de {}", humano(bytes), dir.display()));
+            }
+        }
+        Acao::Comando { rotulo, desfazer, .. } => {
+            linhas.push(format!("executaria: {rotulo}"));
+            if desfazer.is_empty() {
+                linhas.push("ação única, sem desfazer".into());
+            }
         }
         Acao::GSettings(schema, chave, valor, _) => {
             let atual = rodar("gsettings", &["get", schema, chave])
                 .unwrap_or_else(|_| "desconhecido".into());
             linhas.push(format!("{schema} {chave}: {} -> {valor}", atual.trim()));
-        }
-        Acao::LimpezaCacheLinux => {
-            let dir = pasta_cache_linux();
-            let (n, bytes) = medir(&dir);
-            linhas.push(format!("apagaria {n} arquivos ({}) de {}", humano(bytes), dir.display()));
         }
     }
     linhas
@@ -111,7 +141,7 @@ pub fn aplicado(item: &Item) -> Option<bool> {
     }
     match &item.acao {
         Acao::Registro(valores) => Some(
-            valores.iter().all(|v| reg_ler(v.chave, v.nome) == Some(v.valor)),
+            valores.iter().all(|v| reg_ler(v.chave, v.nome) == Some(valor_backup(v.valor))),
         ),
         Acao::PlanoAltoDesempenho => Some(plano_atual().to_lowercase().contains("alto desempenho")
             || plano_atual().to_lowercase().contains("high performance")),
@@ -119,7 +149,7 @@ pub fn aplicado(item: &Item) -> Option<bool> {
             servicos.iter().all(|s| servico_tipo(s).contains("DEMAND") || servico_tipo(s) == "desconhecido"),
         ),
         Acao::HibernacaoOff => None,
-        Acao::LimpezaTemporarios | Acao::LimpezaCacheLinux => None,
+        Acao::Limpeza(_) | Acao::Comando { .. } => None,
         Acao::GSettings(schema, chave, valor, _) => rodar("gsettings", &["get", schema, chave])
             .ok()
             .map(|atual| atual.trim().trim_matches('\'') == *valor),
@@ -140,12 +170,11 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                 let chave_backup = format!("reg:{}|{}", v.chave, v.nome);
                 // Só grava o backup na primeira vez: reaplicar não pode
                 // sobrescrever o estado original.
-                store.entry(chave_backup).or_insert_with(|| match reg_ler(v.chave, v.nome) {
-                    Some(n) => format!("dword:{n}"),
-                    None => "ausente".into(),
+                store.entry(chave_backup).or_insert_with(|| {
+                    reg_ler(v.chave, v.nome).unwrap_or_else(|| "ausente".into())
                 });
                 reg_gravar(v.chave, v.nome, v.valor)?;
-                feito.push(format!("{} \\ {} = {}", v.chave, v.nome, v.valor));
+                feito.push(format!("{} \\ {} = {}", v.chave, v.nome, v.valor.mostrar()));
             }
         }
         Acao::PlanoAltoDesempenho => {
@@ -173,9 +202,23 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             rodar("powercfg", &["/hibernate", "off"])?;
             feito.push("hibernação desligada".into());
         }
-        Acao::LimpezaTemporarios => {
-            let (n, bytes) = limpar(&pasta_temp());
-            feito.push(format!("apagados {n} arquivos temporários ({})", humano(bytes)));
+        Acao::Limpeza(pasta) => {
+            if *pasta == PastaLimpeza::CacheWindowsUpdate {
+                let _ = rodar("net", &["stop", "wuauserv"]);
+            }
+            for dir in pastas_limpeza(*pasta) {
+                let (n, bytes) = limpar(&dir);
+                feito.push(format!("apagados {n} arquivos ({}) de {}", humano(bytes), dir.display()));
+            }
+            if *pasta == PastaLimpeza::CacheWindowsUpdate {
+                let _ = rodar("net", &["start", "wuauserv"]);
+            }
+        }
+        Acao::Comando { aplicar, rotulo, .. } => {
+            for cmd in *aplicar {
+                rodar(cmd[0], &cmd[1..])?;
+            }
+            feito.push(format!("executado: {rotulo}"));
         }
         Acao::GSettings(schema, chave, valor, _) => {
             if let Ok(atual) = rodar("gsettings", &["get", schema, chave]) {
@@ -185,10 +228,6 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             }
             rodar("gsettings", &["set", schema, chave, valor])?;
             feito.push(format!("{schema} {chave} = {valor}"));
-        }
-        Acao::LimpezaCacheLinux => {
-            let (n, bytes) = limpar(&pasta_cache_linux());
-            feito.push(format!("apagados {n} arquivos de cache ({})", humano(bytes)));
         }
     }
     backup::save(&store)?;
@@ -211,9 +250,17 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                         feito.push(format!("{} \\ {} removido (volta ao padrão)", v.chave, v.nome));
                     }
                     Some(valor) => {
-                        let n: u32 = valor.trim_start_matches("dword:").parse().unwrap_or(0);
-                        reg_gravar(v.chave, v.nome, n)?;
-                        feito.push(format!("{} \\ {} = {n} (original)", v.chave, v.nome));
+                        if let Some(n) = valor.strip_prefix("dword:") {
+                            let n: u32 = n.parse().unwrap_or(0);
+                            reg_gravar(v.chave, v.nome, Valor::Dword(n))?;
+                        } else {
+                            let t = valor.strip_prefix("texto:").unwrap_or(valor);
+                            // Texto original guardado no backup: vaza para 'static
+                            // de propósito, é um valor só por desfazer.
+                            let t: &'static str = Box::leak(t.to_string().into_boxed_str());
+                            reg_gravar(v.chave, v.nome, Valor::Texto(t))?;
+                        }
+                        feito.push(format!("{} \\ {} restaurado (original)", v.chave, v.nome));
                     }
                     None => feito.push(format!("{} \\ {}: sem backup, nada a desfazer", v.chave, v.nome)),
                 }
@@ -252,8 +299,18 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
             rodar("powercfg", &["/hibernate", "on"])?;
             feito.push("hibernação religada".into());
         }
-        Acao::LimpezaTemporarios | Acao::LimpezaCacheLinux => {
+        Acao::Limpeza(_) => {
             feito.push("limpeza não tem desfazer: os arquivos eram temporários e os programas recriam".into());
+        }
+        Acao::Comando { desfazer, rotulo, .. } => {
+            if desfazer.is_empty() {
+                feito.push(format!("'{rotulo}' é ação única, sem desfazer"));
+            } else {
+                for cmd in *desfazer {
+                    rodar(cmd[0], &cmd[1..])?;
+                }
+                feito.push(format!("desfeito: {rotulo}"));
+            }
         }
         Acao::GSettings(schema, chave, _, padrao) => {
             let valor = store
@@ -305,9 +362,49 @@ pub fn pasta_cache_linux() -> PathBuf {
     Path::new(&home).join(".cache")
 }
 
+fn env_path(var: &str, resto: &str) -> PathBuf {
+    let base = std::env::var(var).unwrap_or_default();
+    Path::new(&base).join(resto)
+}
+
+/// Pastas reais de cada limpeza neste sistema.
+pub fn pastas_limpeza(pasta: PastaLimpeza) -> Vec<PathBuf> {
+    match pasta {
+        PastaLimpeza::TempUsuario => vec![pasta_temp()],
+        PastaLimpeza::TempWindows => vec![env_path("SystemRoot", "Temp")],
+        PastaLimpeza::Miniaturas => vec![env_path("LOCALAPPDATA", r"Microsoft\Windows\Explorer")],
+        PastaLimpeza::ShaderCache => vec![
+            env_path("LOCALAPPDATA", "D3DSCache"),
+            env_path("LOCALAPPDATA", r"NVIDIA\DXCache"),
+            env_path("LOCALAPPDATA", r"AMD\DxCache"),
+        ],
+        PastaLimpeza::CrashDumps => vec![env_path("LOCALAPPDATA", "CrashDumps")],
+        PastaLimpeza::CacheWindowsUpdate => {
+            vec![env_path("SystemRoot", r"SoftwareDistribution\Download")]
+        }
+        PastaLimpeza::CacheLinux => vec![pasta_cache_linux()],
+        PastaLimpeza::MiniaturasLinux => vec![pasta_cache_linux().join("thumbnails")],
+    }
+}
+
+fn so_thumbcache(dir: &Path) -> bool {
+    dir.ends_with(r"Microsoft\Windows\Explorer") || dir.ends_with("Microsoft/Windows/Explorer")
+}
+
 pub fn medir(dir: &Path) -> (u64, u64) {
     let mut arquivos = 0u64;
     let mut bytes = 0u64;
+    if so_thumbcache(dir) {
+        if let Ok(entradas) = std::fs::read_dir(dir) {
+            for e in entradas.flatten() {
+                if e.file_name().to_string_lossy().starts_with("thumbcache") {
+                    arquivos += 1;
+                    bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+        }
+        return (arquivos, bytes);
+    }
     let mut pilha = vec![dir.to_path_buf()];
     while let Some(atual) = pilha.pop() {
         if let Ok(entradas) = std::fs::read_dir(&atual) {
@@ -329,6 +426,18 @@ pub fn medir(dir: &Path) -> (u64, u64) {
 pub fn limpar(dir: &Path) -> (u64, u64) {
     let mut arquivos = 0u64;
     let mut bytes = 0u64;
+    if so_thumbcache(dir) {
+        if let Ok(entradas) = std::fs::read_dir(dir) {
+            for e in entradas.flatten() {
+                if e.file_name().to_string_lossy().starts_with("thumbcache")
+                    && std::fs::remove_file(e.path()).is_ok() {
+                    arquivos += 1;
+                    bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+        }
+        return (arquivos, bytes);
+    }
     if let Ok(entradas) = std::fs::read_dir(dir) {
         for entrada in entradas.flatten() {
             let caminho = entrada.path();
@@ -513,5 +622,44 @@ mod tests {
         assert_eq!(limpar(&dir), (2, 8));
         assert_eq!(medir(&dir), (0, 0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Está rodando como administrador? (Windows: net session; Linux: uid 0)
+pub fn eh_admin() -> bool {
+    if sistema_atual() == Sistema::Windows {
+        rodar("net", &["session"]).is_ok()
+    } else {
+        std::env::var("USER").map(|u| u == "root").unwrap_or(false)
+    }
+}
+
+/// Resumo honesto do sistema para a tela inicial: (sistema, memória, disco).
+pub fn info_sistema() -> (String, String, String) {
+    if sistema_atual() == Sistema::Windows {
+        let so = rodar("powershell", &["-NoProfile", "-Command",
+            "(Get-CimInstance Win32_OperatingSystem).Caption"])
+            .map(|s| s.trim().to_string()).unwrap_or_else(|_| "Windows".into());
+        let mem = rodar("powershell", &["-NoProfile", "-Command",
+            "[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB)"])
+            .map(|s| format!("{} GB de RAM", s.trim())).unwrap_or_else(|_| "RAM desconhecida".into());
+        let disco = rodar("powershell", &["-NoProfile", "-Command",
+            "[math]::Round((Get-PSDrive C).Free/1GB)"])
+            .map(|s| format!("{} GB livres no C:", s.trim())).unwrap_or_else(|_| "disco desconhecido".into());
+        (so, mem, disco)
+    } else {
+        let so = std::fs::read_to_string("/etc/os-release").ok()
+            .and_then(|t| t.lines().find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string()))
+            .unwrap_or_else(|| "Linux".into());
+        let mem = std::fs::read_to_string("/proc/meminfo").ok()
+            .and_then(|t| t.lines().next().map(|l| l.to_string()))
+            .and_then(|l| l.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()))
+            .map(|kb| format!("{} GB de RAM", kb / 1024 / 1024))
+            .unwrap_or_else(|| "RAM desconhecida".into());
+        let disco = rodar("df", &["-h", "--output=avail", "/"])
+            .map(|s| format!("{} livres no disco", s.lines().nth(1).unwrap_or("?").trim()))
+            .unwrap_or_else(|_| "disco desconhecido".into());
+        (so, mem, disco)
     }
 }
