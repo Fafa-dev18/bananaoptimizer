@@ -1,69 +1,102 @@
 # BananaOptimizer
 
-Otimizador de Windows **gratuito, open source e feito em Rust**. Para gamers e usuários comuns que querem um PC mais rápido em um clique, sem precisar entender de registro, serviços ou scripts do PowerShell.
+Otimizador leve e portável para Windows e Linux, em Rust, **sem tweak milagroso**.
 
-## O que faz
+Inspirado no espírito do Chris Titus Tech Windows Utility — separar o seguro do
+avançado, revisar item a item, criar ponto de restauração — mas com uma regra
+mais dura: **nenhum item entra sem explicação em português claro, ganho honesto
+declarado e desfazer testado**.
 
-| Otimização | O que melhora |
-|---|---|
-| **Telemetria desativada** | Bloqueia coleta de dados da Microsoft e desativa serviços de telemetria |
-| **Limpeza de temporários** | Remove %TEMP%, cache de shaders DirectX e crash dumps |
-| **Otimização de registro** | Menus instantâneos, encerramento rápido de apps travados |
-| **Modo gaming e input lag** | Desativa Game DVR, prioriza jogos, mouse sem aceleração |
-| **Tweaks de rede** | Desativa Nagle, prioriza tráfego de jogos, reduz input lag/ping |
-| **Serviços desnecessários** | Desativa SysMain, Mapas, Fax, Registro Remoto, telemetria, etc. |
-| **Debloat** | Remove apps pré-instalados que você não usa |
+- **Executável único, sem instalador.** Zero dependências (~0,5 MB).
+- **Backup antes de mexer:** o estado anterior de cada ajuste vai para
+  `banana-backup.json`, ao lado do executável (portátil de verdade).
+- **Simulação antes de aplicar:** você vê exatamente o que mudaria.
+- **Desfazer por item** ou de tudo, pelo backup.
+- **Ponto de restauração** do Windows criado antes de aplicar (quando possível).
 
-## Recursos
+## O que ele faz
 
-- ✅ **100% gratuito** — sem versão paga, sem assinatura, sem anúncios
-- ✅ **Open source** — código no GitHub, auditável por qualquer pessoa
-- ✅ **Portable** — baixe, extraia e execute. Não deixa serviços rodando em segundo plano
-- ✅ **Reversível** — cria ponto de restauração e backup automático do registro
-- ✅ **Sem telemetria no app** — nada é enviado para nossos servidores
+### Windows — seguros (presets)
+- Desligar sugestões, anúncios e apps instalados em silêncio
+- Privacidade básica: ID de publicidade, experiências personalizadas
+- Telemetria no mínimo suportado (sem prometer "zero" no Home, porque é mentira)
+- Modo de Jogo ligado (segura update/reinício durante o jogo)
+- Mouse sem aceleração (mira 1:1)
+- Mostrar extensões de arquivo e arquivos ocultos
+- Tirar Widgets/Chat da barra de tarefas
+- Plano de energia Alto Desempenho (ajuda nos 1% lows, não é FPS mágico)
+- Desligar compartilhamento P2P de updates (Delivery Optimization)
+- Limpeza de temporários **com prévia** de tamanho
+- Listar e desativar programas de inicialização (maior ganho real de boot)
+- Debloat identificável: lista apps pré-instalados removíveis e remove um a um
+
+### Windows — moderados (fora dos presets, um a um, com aviso)
+- Serviços pouco usados (Fax, Xbox, Mapas, Demo) em **Manual** — nunca Desativado
+- Desligar hibernação para liberar espaço no SSD
+
+### Linux — equivalente seguro, sem fingir paridade
+- Desligar animações do GNOME, mouse em perfil flat
+- Limpeza de `~/.cache` com prévia
+- Revisar e desativar autostart (`~/.config/autostart`)
+
+## O que ele propositalmente NÃO faz
+
+Rode `bananaoptimizer nao-faz` para a lista completa. Resumo: não desativa
+Defender nem Windows Update, não limpa registro, não tem "limpador de RAM",
+não mexe em HPET/timers, não desfragmenta SSD, não apaga pagefile e não tem
+botão "otimizar tudo" sem lista. Cada um desses é mito ou quebra a máquina
+meses depois — o programa explica o porquê de cada um.
 
 ## Como usar
 
-### Interface gráfica
-1. Baixe a versão portable ou instalador na página [Releases](https://github.com/bananaoptimizer/bananaoptimizer/releases)
-2. Extraia e execute `BananaOptimizer.exe` como administrador
-3. Selecione as otimizações desejadas e clique em **Aplicar**
-4. Reinicie o PC para aplicar tudo (especialmente rede e serviços)
+Baixe o executável portátil (aba **Actions** do repositório → workflow
+*Build portátil* → artefato da sua plataforma) ou compile:
 
-### Linha de comando
-```powershell
-# Simular (recomendado antes da primeira vez)
-BananaOptimizer.exe --dry-run default
-
-# Aplicar as otimizações recomendadas (requer administrador)
-BananaOptimizer.exe --apply default
-
-# Ver status e backups
-BananaOptimizer.exe --status
-
-# Reverter tudo o que foi alterado
-BananaOptimizer.exe --revert-all
-```
-
-## Desenvolvimento
-
-O projeto está dividido em:
-
-- `app/` — aplicativo Windows em Rust (GUI egui + otimizações reais no registro/serviços)
-- `site/` — landing page em Astro + Tailwind
-
-### Build local (Windows)
-```powershell
-cd app
+```bash
 cargo build --release
 ```
 
-O executável será gerado em `app\target\release\banana-optimizer.exe`.
+Uso:
+
+```bash
+bananaoptimizer                  # menu interativo
+bananaoptimizer lista            # o que dá para fazer neste sistema
+bananaoptimizer ver game-mode    # explicação completa de um item
+bananaoptimizer simular gamer    # o que mudaria, sem aplicar
+bananaoptimizer aplicar gamer    # aplica com confirmação e backup
+bananaoptimizer desfazer game-mode
+bananaoptimizer desfazer-tudo
+bananaoptimizer inicializacao    # o que inicia com o sistema
+bananaoptimizer limpeza          # prévia; limpeza --aplicar apaga
+bananaoptimizer debloat          # apps removíveis instalados (Windows)
+bananaoptimizer ponto            # ponto de restauração (Windows)
+```
+
+Presets (só itens seguros): `essencial`, `gamer`, `privacidade`.
+Item que precisa de administrador avisa; abra o terminal como administrador
+para esses.
+
+## Estrutura
+
+```
+src/main.rs      interface (menu + comandos)
+src/catalog.rs   catálogo declarativo: cada item com risco, ganho e aviso
+src/engine.rs    detectar, simular, aplicar, desfazer
+src/backup.rs    backup JSON do estado anterior
+```
+
+As pastas `app/`, `site/`, `portable/` e `packaging/` são da tentativa
+anterior e estão aposentadas; o programa atual é o da raiz.
+
+## Testes
+
+```bash
+cargo test
+```
+
+Cobrem integridade do catálogo (ids únicos, explicação completa, preset só
+com item seguro), ida e volta do backup JSON e medição/limpeza de pasta.
 
 ## Licença
 
-Código aberto sob licença [MIT](LICENSE). Feito com ☕ e Rust.
-
----
-
-**Aviso:** otimizadores não fazem milagre. Ganhos variam conforme o hardware e o estado do seu Windows. Sempre leia o que cada opção faz antes de aplicar.
+MIT

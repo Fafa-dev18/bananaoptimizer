@@ -1,0 +1,16 @@
+[package]
+name = "bananaoptimizer"
+version = "1.0.0"
+edition = "2021"
+description = "Otimizador leve e portável para Windows e Linux: seguro, reversível, sem tweak milagroso."
+license = "MIT"
+
+# Zero dependências de propósito: executável único, leve e portável.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

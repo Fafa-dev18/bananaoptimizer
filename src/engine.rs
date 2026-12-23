@@ -1,0 +1,517 @@
+//! Motor: detectar estado, simular, aplicar e desfazer.
+//! Windows via reg.exe / sc.exe / powercfg (ferramentas do próprio sistema).
+//! Linux via gsettings. Sem dependência externa.
+
+use crate::backup::{self, Store};
+use crate::catalog::{Acao, Item, Sistema};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn sistema_atual() -> Sistema {
+    if cfg!(target_os = "windows") {
+        Sistema::Windows
+    } else {
+        Sistema::Linux
+    }
+}
+
+pub fn compativel(item: &Item) -> bool {
+    item.sistema == sistema_atual()
+}
+
+fn rodar(programa: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(programa)
+        .args(args)
+        .output()
+        .map_err(|e| format!("não consegui executar {programa}: {e}"))?;
+    let texto = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() {
+        Ok(texto)
+    } else {
+        let erro = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if erro.is_empty() { texto.trim().to_string() } else { erro })
+    }
+}
+
+// ---------- Registro do Windows ----------
+
+/// Lê um REG_DWORD. None = valor não existe (padrão do Windows).
+pub fn reg_ler(chave: &str, nome: &str) -> Option<u32> {
+    let out = rodar("reg", &["query", chave, "/v", nome]).ok()?;
+    for linha in out.lines() {
+        if linha.contains("REG_DWORD") {
+            let hex = linha.split_whitespace().last()?;
+            let hex = hex.trim_start_matches("0x");
+            return u32::from_str_radix(hex, 16).ok();
+        }
+    }
+    None
+}
+
+fn reg_gravar(chave: &str, nome: &str, valor: u32) -> Result<(), String> {
+    rodar("reg", &["add", chave, "/v", nome, "/t", "REG_DWORD", "/d", &valor.to_string(), "/f"])
+        .map(|_| ())
+}
+
+fn reg_apagar(chave: &str, nome: &str) -> Result<(), String> {
+    rodar("reg", &["delete", chave, "/v", nome, "/f"]).map(|_| ())
+}
+
+// ---------- Estado / simulação ----------
+
+/// Linhas legíveis do que mudaria, sem aplicar nada.
+pub fn simular(item: &Item) -> Vec<String> {
+    let mut linhas = Vec::new();
+    if !compativel(item) {
+        linhas.push(format!("item de {}; neste sistema ele não se aplica", item.sistema.rotulo()));
+        return linhas;
+    }
+    match &item.acao {
+        Acao::Registro(valores) => {
+            for v in *valores {
+                let atual = reg_ler(v.chave, v.nome)
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "padrão (sem valor gravado)".into());
+                linhas.push(format!("{} \\ {} : {} -> {}", v.chave, v.nome, atual, v.valor));
+            }
+        }
+        Acao::PlanoAltoDesempenho => {
+            linhas.push(format!("plano de energia: {} -> Alto Desempenho", plano_atual()));
+        }
+        Acao::ServicosManual(servicos) => {
+            for s in *servicos {
+                linhas.push(format!("serviço {s}: inicialização {} -> Manual", servico_tipo(s)));
+            }
+        }
+        Acao::HibernacaoOff => {
+            linhas.push("hibernação: ligada -> desligada (apaga hiberfil.sys)".into());
+        }
+        Acao::LimpezaTemporarios => {
+            let (n, bytes) = medir(&pasta_temp());
+            linhas.push(format!("apagaria {n} arquivos temporários ({}) de {}", humano(bytes), pasta_temp().display()));
+        }
+        Acao::GSettings(schema, chave, valor, _) => {
+            let atual = rodar("gsettings", &["get", schema, chave])
+                .unwrap_or_else(|_| "desconhecido".into());
+            linhas.push(format!("{schema} {chave}: {} -> {valor}", atual.trim()));
+        }
+        Acao::LimpezaCacheLinux => {
+            let dir = pasta_cache_linux();
+            let (n, bytes) = medir(&dir);
+            linhas.push(format!("apagaria {n} arquivos ({}) de {}", humano(bytes), dir.display()));
+        }
+    }
+    linhas
+}
+
+/// Já está aplicado? None = não dá para saber neste sistema.
+pub fn aplicado(item: &Item) -> Option<bool> {
+    if !compativel(item) {
+        return None;
+    }
+    match &item.acao {
+        Acao::Registro(valores) => Some(
+            valores.iter().all(|v| reg_ler(v.chave, v.nome) == Some(v.valor)),
+        ),
+        Acao::PlanoAltoDesempenho => Some(plano_atual().to_lowercase().contains("alto desempenho")
+            || plano_atual().to_lowercase().contains("high performance")),
+        Acao::ServicosManual(servicos) => Some(
+            servicos.iter().all(|s| servico_tipo(s).contains("DEMAND") || servico_tipo(s) == "desconhecido"),
+        ),
+        Acao::HibernacaoOff => None,
+        Acao::LimpezaTemporarios | Acao::LimpezaCacheLinux => None,
+        Acao::GSettings(schema, chave, valor, _) => rodar("gsettings", &["get", schema, chave])
+            .ok()
+            .map(|atual| atual.trim().trim_matches('\'') == *valor),
+    }
+}
+
+// ---------- Aplicar / desfazer ----------
+
+pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
+    if !compativel(item) {
+        return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
+    }
+    let mut store = backup::load();
+    let mut feito = Vec::new();
+    match &item.acao {
+        Acao::Registro(valores) => {
+            for v in *valores {
+                let chave_backup = format!("reg:{}|{}", v.chave, v.nome);
+                // Só grava o backup na primeira vez: reaplicar não pode
+                // sobrescrever o estado original.
+                store.entry(chave_backup).or_insert_with(|| match reg_ler(v.chave, v.nome) {
+                    Some(n) => format!("dword:{n}"),
+                    None => "ausente".into(),
+                });
+                reg_gravar(v.chave, v.nome, v.valor)?;
+                feito.push(format!("{} \\ {} = {}", v.chave, v.nome, v.valor));
+            }
+        }
+        Acao::PlanoAltoDesempenho => {
+            if let Some(guid) = plano_guid_atual() {
+                store.entry("powerplan".into()).or_insert(guid);
+            }
+            // SCHEME_MIN = Alto Desempenho
+            rodar("powercfg", &["/setactive", "SCHEME_MIN"])?;
+            feito.push("plano Alto Desempenho ativado".into());
+        }
+        Acao::ServicosManual(servicos) => {
+            for s in *servicos {
+                let tipo = servico_tipo(s);
+                if tipo == "desconhecido" {
+                    feito.push(format!("serviço {s}: não existe neste PC, pulado"));
+                    continue;
+                }
+                store.entry(format!("svc:{s}")).or_insert(tipo);
+                rodar("sc", &["config", s, "start=", "demand"])?;
+                feito.push(format!("serviço {s} -> Manual"));
+            }
+        }
+        Acao::HibernacaoOff => {
+            store.entry("hibernacao".into()).or_insert("ligada".into());
+            rodar("powercfg", &["/hibernate", "off"])?;
+            feito.push("hibernação desligada".into());
+        }
+        Acao::LimpezaTemporarios => {
+            let (n, bytes) = limpar(&pasta_temp());
+            feito.push(format!("apagados {n} arquivos temporários ({})", humano(bytes)));
+        }
+        Acao::GSettings(schema, chave, valor, _) => {
+            if let Ok(atual) = rodar("gsettings", &["get", schema, chave]) {
+                store
+                    .entry(format!("gset:{schema}|{chave}"))
+                    .or_insert_with(|| atual.trim().trim_matches('\'').to_string());
+            }
+            rodar("gsettings", &["set", schema, chave, valor])?;
+            feito.push(format!("{schema} {chave} = {valor}"));
+        }
+        Acao::LimpezaCacheLinux => {
+            let (n, bytes) = limpar(&pasta_cache_linux());
+            feito.push(format!("apagados {n} arquivos de cache ({})", humano(bytes)));
+        }
+    }
+    backup::save(&store)?;
+    Ok(feito)
+}
+
+pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
+    if !compativel(item) {
+        return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
+    }
+    let mut store = backup::load();
+    let mut feito = Vec::new();
+    match &item.acao {
+        Acao::Registro(valores) => {
+            for v in *valores {
+                let chave_backup = format!("reg:{}|{}", v.chave, v.nome);
+                match store.remove(&chave_backup).as_deref() {
+                    Some("ausente") => {
+                        let _ = reg_apagar(v.chave, v.nome);
+                        feito.push(format!("{} \\ {} removido (volta ao padrão)", v.chave, v.nome));
+                    }
+                    Some(valor) => {
+                        let n: u32 = valor.trim_start_matches("dword:").parse().unwrap_or(0);
+                        reg_gravar(v.chave, v.nome, n)?;
+                        feito.push(format!("{} \\ {} = {n} (original)", v.chave, v.nome));
+                    }
+                    None => feito.push(format!("{} \\ {}: sem backup, nada a desfazer", v.chave, v.nome)),
+                }
+            }
+        }
+        Acao::PlanoAltoDesempenho => match store.remove("powerplan") {
+            Some(guid) => {
+                rodar("powercfg", &["/setactive", &guid])?;
+                feito.push("plano de energia original restaurado".into());
+            }
+            None => {
+                rodar("powercfg", &["/setactive", "SCHEME_BALANCED"])?;
+                feito.push("sem backup: plano Equilibrado ativado".into());
+            }
+        },
+        Acao::ServicosManual(servicos) => {
+            for s in *servicos {
+                if let Some(tipo) = store.remove(&format!("svc:{s}")) {
+                    let modo = if tipo.contains("AUTO") {
+                        "auto"
+                    } else if tipo.contains("DISABLED") {
+                        "disabled"
+                    } else {
+                        "demand"
+                    };
+                    rodar("sc", &["config", s, "start=", modo])?;
+                    feito.push(format!("serviço {s} -> {modo} (original)"));
+                }
+            }
+            if feito.is_empty() {
+                feito.push("sem backup de serviços, nada a desfazer".into());
+            }
+        }
+        Acao::HibernacaoOff => {
+            store.remove("hibernacao");
+            rodar("powercfg", &["/hibernate", "on"])?;
+            feito.push("hibernação religada".into());
+        }
+        Acao::LimpezaTemporarios | Acao::LimpezaCacheLinux => {
+            feito.push("limpeza não tem desfazer: os arquivos eram temporários e os programas recriam".into());
+        }
+        Acao::GSettings(schema, chave, _, padrao) => {
+            let valor = store
+                .remove(&format!("gset:{schema}|{chave}"))
+                .unwrap_or_else(|| padrao.to_string());
+            rodar("gsettings", &["set", schema, chave, &valor])?;
+            feito.push(format!("{schema} {chave} = {valor} (original)"));
+        }
+    }
+    backup::save(&store)?;
+    Ok(feito)
+}
+
+// ---------- Energia / serviços ----------
+
+fn plano_atual() -> String {
+    rodar("powercfg", &["/getactivescheme"]).unwrap_or_else(|_| "desconhecido".into())
+        .trim().to_string()
+}
+
+fn plano_guid_atual() -> Option<String> {
+    let texto = plano_atual();
+    texto.split_whitespace().find(|p| p.len() == 36 && p.matches('-').count() == 4)
+        .map(|s| s.to_string())
+}
+
+fn servico_tipo(nome: &str) -> String {
+    match rodar("sc", &["qc", nome]) {
+        Ok(out) => {
+            for linha in out.lines() {
+                if linha.contains("START_TYPE") {
+                    return linha.trim().to_string();
+                }
+            }
+            "desconhecido".into()
+        }
+        Err(_) => "desconhecido".into(),
+    }
+}
+
+// ---------- Limpeza ----------
+
+pub fn pasta_temp() -> PathBuf {
+    std::env::temp_dir()
+}
+
+pub fn pasta_cache_linux() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    Path::new(&home).join(".cache")
+}
+
+pub fn medir(dir: &Path) -> (u64, u64) {
+    let mut arquivos = 0u64;
+    let mut bytes = 0u64;
+    let mut pilha = vec![dir.to_path_buf()];
+    while let Some(atual) = pilha.pop() {
+        if let Ok(entradas) = std::fs::read_dir(&atual) {
+            for entrada in entradas.flatten() {
+                let caminho = entrada.path();
+                if caminho.is_dir() {
+                    pilha.push(caminho);
+                } else if let Ok(meta) = entrada.metadata() {
+                    arquivos += 1;
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    (arquivos, bytes)
+}
+
+/// Apaga o conteúdo (não a pasta). Arquivo em uso é pulado em silêncio.
+pub fn limpar(dir: &Path) -> (u64, u64) {
+    let mut arquivos = 0u64;
+    let mut bytes = 0u64;
+    if let Ok(entradas) = std::fs::read_dir(dir) {
+        for entrada in entradas.flatten() {
+            let caminho = entrada.path();
+            let (n, b) = if caminho.is_dir() { medir(&caminho) } else { (1, entrada.metadata().map(|m| m.len()).unwrap_or(0)) };
+            let ok = if caminho.is_dir() {
+                std::fs::remove_dir_all(&caminho).is_ok()
+            } else {
+                std::fs::remove_file(&caminho).is_ok()
+            };
+            if ok {
+                arquivos += n;
+                bytes += b;
+            }
+        }
+    }
+    (arquivos, bytes)
+}
+
+pub fn humano(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    const GB: u64 = MB * 1024;
+    if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.0} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.0} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+// ---------- Extras Windows: ponto de restauração, inicialização, debloat ----------
+
+pub fn criar_ponto_restauracao() -> Result<String, String> {
+    if sistema_atual() != Sistema::Windows {
+        return Err("ponto de restauração é recurso do Windows".into());
+    }
+    rodar("powershell", &[
+        "-NoProfile", "-Command",
+        "Checkpoint-Computer -Description 'BananaOptimizer' -RestorePointType MODIFY_SETTINGS",
+    ])?;
+    Ok("ponto de restauração 'BananaOptimizer' criado".into())
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Programas que iniciam com o Windows (usuário atual).
+pub fn inicializacao_listar() -> Result<Vec<(String, String)>, String> {
+    if sistema_atual() == Sistema::Windows {
+        let out = rodar("reg", &["query", RUN_KEY])?;
+        let mut lista = Vec::new();
+        for linha in out.lines() {
+            let linha = linha.trim();
+            if linha.contains("REG_SZ") || linha.contains("REG_EXPAND_SZ") {
+                let partes: Vec<&str> = linha.splitn(2, "REG_").collect();
+                if partes.len() == 2 {
+                    let nome = partes[0].trim().to_string();
+                    let comando = partes[1]
+                        .splitn(2, char::is_whitespace)
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !nome.is_empty() {
+                        lista.push((nome, comando));
+                    }
+                }
+            }
+        }
+        Ok(lista)
+    } else {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let dir = Path::new(&home).join(".config/autostart");
+        let mut lista = Vec::new();
+        if let Ok(entradas) = std::fs::read_dir(&dir) {
+            for entrada in entradas.flatten() {
+                let nome = entrada.file_name().to_string_lossy().to_string();
+                let conteudo = std::fs::read_to_string(entrada.path()).unwrap_or_default();
+                let oculto = conteudo.contains("Hidden=true");
+                lista.push((nome, if oculto { "desativado".into() } else { "ativado".into() }));
+            }
+        }
+        Ok(lista)
+    }
+}
+
+pub fn inicializacao_desativar(nome: &str) -> Result<String, String> {
+    let mut store: Store = backup::load();
+    if sistema_atual() == Sistema::Windows {
+        let lista = inicializacao_listar()?;
+        let (_, comando) = lista.iter().find(|(n, _)| n == nome)
+            .ok_or_else(|| format!("'{nome}' não está na inicialização"))?;
+        store.insert(format!("startup:{nome}"), comando.clone());
+        backup::save(&store)?;
+        reg_apagar(RUN_KEY, nome)?;
+        Ok(format!("'{nome}' não inicia mais com o Windows (desfazer: inicializacao ativar \"{nome}\")"))
+    } else {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let arquivo = Path::new(&home).join(".config/autostart").join(nome);
+        let conteudo = std::fs::read_to_string(&arquivo)
+            .map_err(|_| format!("'{nome}' não encontrado em ~/.config/autostart"))?;
+        store.insert(format!("autostart:{nome}"), conteudo.clone());
+        backup::save(&store)?;
+        let novo = if conteudo.contains("Hidden=") {
+            conteudo.replace("Hidden=false", "Hidden=true")
+        } else {
+            format!("{}\nHidden=true\n", conteudo.trim_end())
+        };
+        std::fs::write(&arquivo, novo).map_err(|e| e.to_string())?;
+        Ok(format!("'{nome}' desativado na inicialização"))
+    }
+}
+
+pub fn inicializacao_ativar(nome: &str) -> Result<String, String> {
+    let mut store: Store = backup::load();
+    if sistema_atual() == Sistema::Windows {
+        let comando = store.remove(&format!("startup:{nome}"))
+            .ok_or_else(|| format!("sem backup de '{nome}'"))?;
+        rodar("reg", &["add", RUN_KEY, "/v", nome, "/t", "REG_SZ", "/d", &comando, "/f"])?;
+        backup::save(&store)?;
+        Ok(format!("'{nome}' volta a iniciar com o Windows"))
+    } else {
+        let conteudo = store.remove(&format!("autostart:{nome}"))
+            .ok_or_else(|| format!("sem backup de '{nome}'"))?;
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let arquivo = Path::new(&home).join(".config/autostart").join(nome);
+        std::fs::write(&arquivo, conteudo).map_err(|e| e.to_string())?;
+        backup::save(&store)?;
+        Ok(format!("'{nome}' reativado na inicialização"))
+    }
+}
+
+/// Candidatos a debloat que estão instalados neste PC.
+pub fn debloat_instalados() -> Result<Vec<(&'static str, &'static str)>, String> {
+    if sistema_atual() != Sistema::Windows {
+        return Err("debloat de AppX é recurso do Windows".into());
+    }
+    let out = rodar("powershell", &[
+        "-NoProfile", "-Command",
+        "Get-AppxPackage | Select-Object -ExpandProperty Name",
+    ])?;
+    let instalados: Vec<&str> = out.lines().map(|l| l.trim()).collect();
+    Ok(crate::catalog::BLOAT.iter()
+        .filter(|(pacote, _)| instalados.contains(pacote))
+        .cloned()
+        .collect())
+}
+
+pub fn debloat_remover(pacote: &str) -> Result<String, String> {
+    if !crate::catalog::BLOAT.iter().any(|(p, _)| *p == pacote) {
+        return Err(format!("'{pacote}' não está na lista segura de debloat; não removo fora dela"));
+    }
+    rodar("powershell", &[
+        "-NoProfile", "-Command",
+        &format!("Get-AppxPackage -Name '{pacote}' | Remove-AppxPackage"),
+    ])?;
+    Ok(format!("{pacote} removido. Para voltar: Microsoft Store ou 'winget install {pacote}'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn humano_legivel() {
+        assert_eq!(humano(500), "500 bytes");
+        assert_eq!(humano(2048), "2 KB");
+        assert_eq!(humano(5 * 1024 * 1024), "5 MB");
+        assert_eq!(humano(2 * 1024 * 1024 * 1024), "2.0 GB");
+    }
+
+    #[test]
+    fn medir_e_limpar_pasta_temporaria() {
+        let dir = std::env::temp_dir().join("banana-teste-limpeza");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "12345").unwrap();
+        std::fs::write(dir.join("sub/b.txt"), "123").unwrap();
+        assert_eq!(medir(&dir), (2, 8));
+        assert_eq!(limpar(&dir), (2, 8));
+        assert_eq!(medir(&dir), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
