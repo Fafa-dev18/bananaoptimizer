@@ -70,6 +70,9 @@ pub struct App {
     debloat: Option<Result<Vec<(&'static str, &'static str)>, String>>,
     confirmar_remover: Option<&'static str>,
     confirmar_desfazer_tudo: bool,
+    eh_admin: bool,
+    carregando_inicializacao: bool,
+    carregando_debloat: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -96,6 +99,9 @@ impl App {
             debloat: None,
             confirmar_remover: None,
             confirmar_desfazer_tudo: false,
+            eh_admin: engine::eh_admin(),
+            carregando_inicializacao: false,
+            carregando_debloat: false,
             tx,
             rx,
         };
@@ -227,9 +233,14 @@ impl App {
                     self.inicializacao = None;
                     self.debloat = None;
                 }
-                Msg::Inicializacao(r) => self.inicializacao = Some(r),
-                Msg::Debloat(r) => self.debloat = Some(r),
-                Msg::Aviso(m) => self.resultado = Some(m),
+                Msg::Inicializacao(r) => { self.inicializacao = Some(r); self.carregando_inicializacao = false; }
+                Msg::Debloat(r) => { self.debloat = Some(r); self.carregando_debloat = false; }
+                Msg::Aviso(m) => {
+                    self.resultado = Some(m);
+                    // Lista velha depois de desativar/remover engana: recarrega.
+                    self.inicializacao = None;
+                    self.debloat = None;
+                }
             }
         }
     }
@@ -569,13 +580,15 @@ impl App {
         ui.add_space(14.0);
         let busca = self.busca.to_lowercase();
         let mut categoria_atual = "";
-        let itens: Vec<&'static Item> = self.itens_compativeis().into_iter()
+        let ordem = catalog::categorias();
+        let mut itens: Vec<&'static Item> = self.itens_compativeis().into_iter()
             .filter(|i| self.categoria.map(|c| i.categoria == c).unwrap_or(true))
             .filter(|i| busca.is_empty()
                 || i.nome.to_lowercase().contains(&busca)
                 || i.descricao.to_lowercase().contains(&busca)
                 || i.categoria.to_lowercase().contains(&busca))
             .collect();
+        itens.sort_by_key(|i| ordem.iter().position(|c| *c == i.categoria).unwrap_or(usize::MAX));
         if itens.is_empty() {
             ui.label(RichText::new(format!("Nada encontrado para “{}”. Tente “jogo”, “rede” ou “privacidade”.", self.busca))
                 .size(14.0).color(TEXTO2));
@@ -596,11 +609,13 @@ impl App {
             "Desligar aqui não desinstala nada. O programa continua no PC e abre quando você quiser. \
              É o maior ganho real de tempo de boot.");
         if self.inicializacao.is_none() {
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Inicializacao(engine::inicializacao_listar()));
-            });
-            self.inicializacao = Some(Ok(Vec::new()));
+            if !self.carregando_inicializacao {
+                self.carregando_inicializacao = true;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Inicializacao(engine::inicializacao_listar()));
+                });
+            }
             ui.label(RichText::new("Carregando…").color(TEXTO2));
             return;
         }
@@ -668,11 +683,13 @@ impl App {
                 .size(13.5).color(TEXTO2));
             ui.add_space(10.0);
             if self.debloat.is_none() {
-                let tx = self.tx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(Msg::Debloat(engine::debloat_instalados()));
-                });
-                self.debloat = Some(Ok(Vec::new()));
+                if !self.carregando_debloat {
+                    self.carregando_debloat = true;
+                    let tx = self.tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Msg::Debloat(engine::debloat_instalados()));
+                    });
+                }
                 ui.label(RichText::new("Procurando apps instalados…").color(TEXTO2));
                 return;
             }
@@ -747,13 +764,20 @@ impl App {
                         let tx = self.tx.clone();
                         std::thread::spawn(move || {
                             let mut n = 0;
-                            for item in catalog::CATALOGO.iter().filter(|i| engine::compativel(i)) {
-                                if engine::desfazer(item).is_ok() {
-                                    n += 1;
+                            let mut falhas = 0;
+                            for item in catalog::CATALOGO.iter()
+                                .filter(|i| engine::compativel(i) && engine::tem_backup(i))
+                            {
+                                match engine::desfazer(item) {
+                                    Ok(_) => n += 1,
+                                    Err(_) => falhas += 1,
                                 }
                             }
-                            let _ = tx.send(Msg::FimAplicacao(
-                                format!("Desfazer concluído ({n} itens conferidos). Seu PC voltou ao estado anterior.")));
+                            let _ = tx.send(Msg::FimAplicacao(if falhas == 0 {
+                                format!("Desfazer concluído: {n} item(ns) voltaram ao estado anterior.")
+                            } else {
+                                format!("Desfazer parcial: {n} item(ns) voltaram, {falhas} falharam (o backup deles continua guardado).")
+                            }));
                         });
                     }
                     if ui.small_button("Cancelar").clicked() {
@@ -816,7 +840,7 @@ impl eframe::App for App {
                             if tem_backup { "backup ativo" } else { "nenhum backup ainda" },
                             if tem_backup { VERDE } else { AMBAR },
                             if tem_backup { VERDE_FUNDO } else { AMBAR_FUNDO });
-                        if engine::eh_admin() {
+                        if self.eh_admin {
                             etiqueta(ui, "administrador", AMARELO, Color32::from_rgb(0x2A, 0x24, 0x10));
                         }
                     });

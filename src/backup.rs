@@ -25,6 +25,13 @@ pub fn load() -> Store {
 
 pub fn save(store: &Store) -> Result<(), String> {
     let path = backup_path();
+    // Backup existente ilegível nunca é sobrescrito em silêncio: guarda
+    // uma cópia .corrompido para recuperação manual.
+    if let Ok(texto) = std::fs::read_to_string(&path) {
+        if parse(&texto).is_err() {
+            let _ = std::fs::copy(&path, path.with_extension("json.corrompido"));
+        }
+    }
     std::fs::write(&path, render(store))
         .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))
 }

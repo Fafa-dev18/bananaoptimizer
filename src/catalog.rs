@@ -593,7 +593,7 @@ pub static CATALOGO: &[Item] = &[
         "menos pico aleatório", "Moderado: precisa administrador. O Appraiser é usado na checagem de upgrade do Windows.",
         Acao::Comando {
             aplicar: &[
-                &["powershell", "-NoProfile", "-Command", "Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue | Out-Null"],
+                &["powershell", "-NoProfile", "-Command", "Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue | Out-Null; Disable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue | Out-Null; $restantes = @((Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue), (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue), (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue)) | Where-Object { $_ -and $_.State -ne 'Disabled' }; if ($restantes.Count -gt 0) { Write-Error 'alguma tarefa continuou ativa (precisa administrador?)'; exit 1 }"],
             ],
             desfazer: &[
                 &["powershell", "-NoProfile", "-Command", "Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'Consolidator' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Customer Experience Improvement Program\\' -TaskName 'UsbCeip' -ErrorAction SilentlyContinue | Out-Null; Enable-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Application Experience\\' -TaskName 'Microsoft Compatibility Appraiser' -ErrorAction SilentlyContinue | Out-Null"],
@@ -754,6 +754,15 @@ mod tests {
                 "item {} sem explicação completa", item.id);
         }
         assert!(CATALOGO.len() >= 50, "catálogo pequeno demais: {}", CATALOGO.len());
+    }
+
+    #[test]
+    fn presets_completos_sem_id_errado() {
+        // filter_map esconderia id digitado errado: o tamanho tem que bater.
+        assert_eq!(preset("essencial").unwrap().len(), 13);
+        assert_eq!(preset("gamer").unwrap().len(), 10);
+        assert_eq!(preset("privacidade").unwrap().len(), 13);
+        assert_eq!(CATALOGO.len(), 74);
     }
 
     #[test]

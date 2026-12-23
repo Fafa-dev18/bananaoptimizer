@@ -238,7 +238,9 @@ fn cmd_desfazer_tudo() -> Result<(), String> {
         println!("Cancelado.");
         return Ok(());
     }
-    for item in catalog::CATALOGO.iter().filter(|i| engine::compativel(i)) {
+    for item in catalog::CATALOGO.iter()
+        .filter(|i| engine::compativel(i) && engine::tem_backup(i))
+    {
         if let Ok(feito) = engine::desfazer(item) {
             for linha in feito {
                 if !linha.contains("nada a desfazer") && !linha.contains("sem backup") {

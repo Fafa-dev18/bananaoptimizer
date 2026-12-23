@@ -1,13 +1,16 @@
 [package]
 name = "banana-optimizer"
-version = "3.1.0"
+version = "3.1.1"
 edition = "2021"
 autobins = false
 
 # O programa vive na raiz do repositório (../src/main.rs).
 # Esta pasta existe porque o workflow de release compila app/.
+# O nome do binário precisa ser "banana-optimizer": é o arquivo que o
+# workflow procura (banana-optimizer.exe) antes de montar o zip portátil,
+# onde ele vira BananaOptimizer.exe. Não renomear sem mexer no workflow.
 [[bin]]
-name = "BananaOptimizer"
+name = "banana-optimizer"
 path = "../src/main.rs"
 
 [dependencies]

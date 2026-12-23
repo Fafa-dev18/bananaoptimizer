@@ -21,19 +21,25 @@ ganho honesto declarado, risco e desfazer**.
 
 ## Como baixar e usar
 
-Na aba **Releases** do repositório, baixe o executável da versão mais nova:
+Na aba **Releases** do repositório, baixe o pacote da versão mais nova:
 
-- **Windows:** baixe `BananaOptimizer.exe`, dê **dois cliques** e a interface
-  abre. Para itens marcados "administrador", clique com o botão direito →
-  **Executar como administrador**.
-- **Linux:** baixe `BananaOptimizer-linux`, rode `chmod +x BananaOptimizer-linux`
-  e abra com dois cliques ou `./BananaOptimizer-linux`.
+- **Windows:** baixe `BananaOptimizer-Portable-vX.Y.Z.zip`, extraia a pasta
+  onde quiser (não instala nada) e dê **dois cliques** em
+  `BananaOptimizer.exe`: a interface abre. Para itens marcados
+  "administrador", clique com o botão direito → **Executar como
+  administrador**. O backup (`banana-backup.json`) fica ao lado do
+  executável, na mesma pasta extraída — não apague essa pasta se quiser
+  desfazer depois.
+- **Linux:** o release atual traz só o pacote Windows. No Linux, compile
+  do código (seção abaixo) e rode `./target/release/bananaoptimizer`.
 
 Na interface: escolha um conjunto pronto (**Essencial**, **Gamer** ou
 **Privacidade**) ou ligue os interruptores que quiser em **Otimizações**,
 clique em **Simular alterações**, confira a lista e só então **Aplicar agora**.
 
 Pelo terminal, se preferir:
+
+Abra o terminal **dentro da pasta extraída** e rode:
 
 ```powershell
 .\BananaOptimizer.exe simular gamer

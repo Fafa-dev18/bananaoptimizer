@@ -49,6 +49,9 @@ pub fn reg_ler(chave: &str, nome: &str) -> Option<String> {
             let n = u32::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
             return Some(format!("dword:{n}"));
         }
+        if linha.contains("REG_BINARY") || linha.contains("REG_MULTI_SZ") || linha.contains("REG_QWORD") {
+            return Some("outro:tipo nao suportado".into());
+        }
         if linha.contains("REG_SZ") || linha.contains("REG_EXPAND_SZ") {
             let tipo = if linha.contains("REG_EXPAND_SZ") { "REG_EXPAND_SZ" } else { "REG_SZ" };
             let valor = linha.splitn(2, tipo).nth(1).unwrap_or("").trim();
@@ -145,9 +148,17 @@ pub fn aplicado(item: &Item) -> Option<bool> {
         ),
         Acao::PlanoAltoDesempenho => Some(plano_atual().to_lowercase().contains("alto desempenho")
             || plano_atual().to_lowercase().contains("high performance")),
-        Acao::ServicosManual(servicos) => Some(
-            servicos.iter().all(|s| servico_tipo(s).contains("DEMAND") || servico_tipo(s) == "desconhecido"),
-        ),
+        Acao::ServicosManual(servicos) => {
+            // Serviço que não existe não prova nada: só conta como aplicado
+            // se ao menos um existe e todos os existentes estão em Manual.
+            let tipos: Vec<String> = servicos.iter().map(|s| servico_tipo(s)).collect();
+            let existentes: Vec<&String> = tipos.iter().filter(|t| *t != "desconhecido").collect();
+            if existentes.is_empty() {
+                None
+            } else {
+                Some(existentes.iter().all(|t| t.contains("DEMAND")))
+            }
+        }
         Acao::HibernacaoOff => None,
         Acao::Limpeza(_) | Acao::Comando { .. } => None,
         Acao::GSettings(schema, chave, valor, _) => rodar("gsettings", &["get", schema, chave])
@@ -164,15 +175,28 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
     }
     let mut store = backup::load();
     let mut feito = Vec::new();
+    // Regra: o backup é gravado em disco ANTES da primeira mudança.
+    // Se gravar falhar (pasta somente leitura), nada é alterado; se uma
+    // mudança falhar no meio, o estado original já está guardado.
     match &item.acao {
         Acao::Registro(valores) => {
             for v in *valores {
+                if let Some(atual) = reg_ler(v.chave, v.nome) {
+                    if atual.starts_with("outro:") {
+                        return Err(format!(
+                            "{} \\ {} tem tipo de registro que não sei guardar/restaurar; item não aplicado",
+                            v.chave, v.nome));
+                    }
+                }
                 let chave_backup = format!("reg:{}|{}", v.chave, v.nome);
                 // Só grava o backup na primeira vez: reaplicar não pode
                 // sobrescrever o estado original.
                 store.entry(chave_backup).or_insert_with(|| {
                     reg_ler(v.chave, v.nome).unwrap_or_else(|| "ausente".into())
                 });
+            }
+            backup::save(&store)?;
+            for v in *valores {
                 reg_gravar(v.chave, v.nome, v.valor)?;
                 feito.push(format!("{} \\ {} = {}", v.chave, v.nome, v.valor.mostrar()));
             }
@@ -181,11 +205,13 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
             if let Some(guid) = plano_guid_atual() {
                 store.entry("powerplan".into()).or_insert(guid);
             }
+            backup::save(&store)?;
             // SCHEME_MIN = Alto Desempenho
             rodar("powercfg", &["/setactive", "SCHEME_MIN"])?;
             feito.push("plano Alto Desempenho ativado".into());
         }
         Acao::ServicosManual(servicos) => {
+            let mut existentes = Vec::new();
             for s in *servicos {
                 let tipo = servico_tipo(s);
                 if tipo == "desconhecido" {
@@ -193,12 +219,17 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                     continue;
                 }
                 store.entry(format!("svc:{s}")).or_insert(tipo);
+                existentes.push(*s);
+            }
+            backup::save(&store)?;
+            for s in existentes {
                 rodar("sc", &["config", s, "start=", "demand"])?;
                 feito.push(format!("serviço {s} -> Manual"));
             }
         }
         Acao::HibernacaoOff => {
             store.entry("hibernacao".into()).or_insert("ligada".into());
+            backup::save(&store)?;
             rodar("powercfg", &["/hibernate", "off"])?;
             feito.push("hibernação desligada".into());
         }
@@ -214,7 +245,12 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                 let _ = rodar("net", &["start", "wuauserv"]);
             }
         }
-        Acao::Comando { aplicar, rotulo, .. } => {
+        Acao::Comando { aplicar, desfazer, rotulo } => {
+            if !desfazer.is_empty() {
+                // Marca que foi aplicado por aqui: é o que autoriza o desfazer.
+                store.entry(format!("cmd:{}", item.id)).or_insert_with(|| rotulo.to_string());
+                backup::save(&store)?;
+            }
             for cmd in *aplicar {
                 rodar(cmd[0], &cmd[1..])?;
             }
@@ -226,17 +262,41 @@ pub fn aplicar(item: &Item) -> Result<Vec<String>, String> {
                     .entry(format!("gset:{schema}|{chave}"))
                     .or_insert_with(|| atual.trim().trim_matches('\'').to_string());
             }
+            backup::save(&store)?;
             rodar("gsettings", &["set", schema, chave, valor])?;
             feito.push(format!("{schema} {chave} = {valor}"));
         }
     }
-    backup::save(&store)?;
     Ok(feito)
+}
+
+/// Este item foi aplicado por este programa (tem backup guardado)?
+/// Desfazer sem backup mexia no sistema à toa: religava hibernação,
+/// trocava o plano de energia e rodava o "desfazer" de comandos nunca
+/// aplicados. Agora desfazer sem backup é um não-op honesto.
+pub fn tem_backup(item: &Item) -> bool {
+    let store = backup::load();
+    match &item.acao {
+        Acao::Registro(valores) => valores.iter()
+            .any(|v| store.contains_key(&format!("reg:{}|{}", v.chave, v.nome))),
+        Acao::PlanoAltoDesempenho => store.contains_key("powerplan"),
+        Acao::ServicosManual(servicos) => servicos.iter()
+            .any(|s| store.contains_key(&format!("svc:{s}"))),
+        Acao::HibernacaoOff => store.contains_key("hibernacao"),
+        Acao::Limpeza(_) => false,
+        Acao::Comando { desfazer, .. } => !desfazer.is_empty()
+            && store.contains_key(&format!("cmd:{}", item.id)),
+        Acao::GSettings(schema, chave, _, _) =>
+            store.contains_key(&format!("gset:{schema}|{chave}")),
+    }
 }
 
 pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
     if !compativel(item) {
         return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
+    }
+    if !matches!(item.acao, Acao::Limpeza(_)) && !tem_backup(item) {
+        return Ok(vec!["sem backup deste item, nada a desfazer".into()]);
     }
     let mut store = backup::load();
     let mut feito = Vec::new();
@@ -244,9 +304,12 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
         Acao::Registro(valores) => {
             for v in *valores {
                 let chave_backup = format!("reg:{}|{}", v.chave, v.nome);
-                match store.remove(&chave_backup).as_deref() {
+                match store.get(&chave_backup).map(|v| v.as_str()) {
                     Some("ausente") => {
-                        let _ = reg_apagar(v.chave, v.nome);
+                        if reg_ler(v.chave, v.nome).is_some() {
+                            reg_apagar(v.chave, v.nome)?;
+                        }
+                        store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} removido (volta ao padrão)", v.chave, v.nome));
                     }
                     Some(valor) => {
@@ -260,25 +323,24 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                             let t: &'static str = Box::leak(t.to_string().into_boxed_str());
                             reg_gravar(v.chave, v.nome, Valor::Texto(t))?;
                         }
+                        store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} restaurado (original)", v.chave, v.nome));
                     }
                     None => feito.push(format!("{} \\ {}: sem backup, nada a desfazer", v.chave, v.nome)),
                 }
             }
         }
-        Acao::PlanoAltoDesempenho => match store.remove("powerplan") {
+        Acao::PlanoAltoDesempenho => match store.get("powerplan").cloned() {
             Some(guid) => {
                 rodar("powercfg", &["/setactive", &guid])?;
+                store.remove("powerplan");
                 feito.push("plano de energia original restaurado".into());
             }
-            None => {
-                rodar("powercfg", &["/setactive", "SCHEME_BALANCED"])?;
-                feito.push("sem backup: plano Equilibrado ativado".into());
-            }
+            None => feito.push("sem backup, nada a desfazer".into()),
         },
         Acao::ServicosManual(servicos) => {
             for s in *servicos {
-                if let Some(tipo) = store.remove(&format!("svc:{s}")) {
+                if let Some(tipo) = store.get(&format!("svc:{s}")).cloned() {
                     let modo = if tipo.contains("AUTO") {
                         "auto"
                     } else if tipo.contains("DISABLED") {
@@ -287,6 +349,7 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                         "demand"
                     };
                     rodar("sc", &["config", s, "start=", modo])?;
+                    store.remove(&format!("svc:{s}"));
                     feito.push(format!("serviço {s} -> {modo} (original)"));
                 }
             }
@@ -295,8 +358,8 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
             }
         }
         Acao::HibernacaoOff => {
-            store.remove("hibernacao");
             rodar("powercfg", &["/hibernate", "on"])?;
+            store.remove("hibernacao");
             feito.push("hibernação religada".into());
         }
         Acao::Limpeza(_) => {
@@ -309,15 +372,19 @@ pub fn desfazer(item: &Item) -> Result<Vec<String>, String> {
                 for cmd in *desfazer {
                     rodar(cmd[0], &cmd[1..])?;
                 }
+                store.remove(&format!("cmd:{}", item.id));
                 feito.push(format!("desfeito: {rotulo}"));
             }
         }
-        Acao::GSettings(schema, chave, _, padrao) => {
-            let valor = store
-                .remove(&format!("gset:{schema}|{chave}"))
-                .unwrap_or_else(|| padrao.to_string());
-            rodar("gsettings", &["set", schema, chave, &valor])?;
-            feito.push(format!("{schema} {chave} = {valor} (original)"));
+        Acao::GSettings(schema, chave, _, _padrao) => {
+            match store.get(&format!("gset:{schema}|{chave}")).cloned() {
+                Some(valor) => {
+                    rodar("gsettings", &["set", schema, chave, &valor])?;
+                    store.remove(&format!("gset:{schema}|{chave}"));
+                    feito.push(format!("{schema} {chave} = {valor} (original)"));
+                }
+                None => feito.push("sem backup, nada a desfazer".into()),
+            }
         }
     }
     backup::save(&store)?;
@@ -357,33 +424,35 @@ pub fn pasta_temp() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub fn pasta_cache_linux() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    Path::new(&home).join(".cache")
+pub fn pasta_cache_linux() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok().filter(|h| !h.trim().is_empty())?;
+    Some(Path::new(&home).join(".cache"))
 }
 
-fn env_path(var: &str, resto: &str) -> PathBuf {
-    let base = std::env::var(var).unwrap_or_default();
-    Path::new(&base).join(resto)
+fn env_path(var: &str, resto: &str) -> Option<PathBuf> {
+    // Variável vazia/ausente NÃO pode virar caminho relativo ("Temp" na
+    // pasta atual): sem base conhecida, a limpeza simplesmente não roda.
+    let base = std::env::var(var).ok().filter(|b| !b.trim().is_empty())?;
+    Some(Path::new(&base).join(resto))
 }
 
 /// Pastas reais de cada limpeza neste sistema.
 pub fn pastas_limpeza(pasta: PastaLimpeza) -> Vec<PathBuf> {
     match pasta {
         PastaLimpeza::TempUsuario => vec![pasta_temp()],
-        PastaLimpeza::TempWindows => vec![env_path("SystemRoot", "Temp")],
-        PastaLimpeza::Miniaturas => vec![env_path("LOCALAPPDATA", r"Microsoft\Windows\Explorer")],
-        PastaLimpeza::ShaderCache => vec![
+        PastaLimpeza::TempWindows => env_path("SystemRoot", "Temp").into_iter().collect(),
+        PastaLimpeza::Miniaturas => env_path("LOCALAPPDATA", r"Microsoft\Windows\Explorer").into_iter().collect(),
+        PastaLimpeza::ShaderCache => [
             env_path("LOCALAPPDATA", "D3DSCache"),
             env_path("LOCALAPPDATA", r"NVIDIA\DXCache"),
             env_path("LOCALAPPDATA", r"AMD\DxCache"),
-        ],
-        PastaLimpeza::CrashDumps => vec![env_path("LOCALAPPDATA", "CrashDumps")],
+        ].into_iter().flatten().collect(),
+        PastaLimpeza::CrashDumps => env_path("LOCALAPPDATA", "CrashDumps").into_iter().collect(),
         PastaLimpeza::CacheWindowsUpdate => {
-            vec![env_path("SystemRoot", r"SoftwareDistribution\Download")]
+            env_path("SystemRoot", r"SoftwareDistribution\Download").into_iter().collect()
         }
-        PastaLimpeza::CacheLinux => vec![pasta_cache_linux()],
-        PastaLimpeza::MiniaturasLinux => vec![pasta_cache_linux().join("thumbnails")],
+        PastaLimpeza::CacheLinux => pasta_cache_linux().into_iter().collect(),
+        PastaLimpeza::MiniaturasLinux => pasta_cache_linux().map(|c| c.join("thumbnails")).into_iter().collect(),
     }
 }
 
@@ -410,7 +479,10 @@ pub fn medir(dir: &Path) -> (u64, u64) {
         if let Ok(entradas) = std::fs::read_dir(&atual) {
             for entrada in entradas.flatten() {
                 let caminho = entrada.path();
-                if caminho.is_dir() {
+                // Symlink/junction não é seguido: limpar cache nunca pode
+                // sair apagando a pasta apontada fora do cache.
+                let eh_link = entrada.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+                if !eh_link && caminho.is_dir() {
                     pilha.push(caminho);
                 } else if let Ok(meta) = entrada.metadata() {
                     arquivos += 1;
@@ -429,10 +501,12 @@ pub fn limpar(dir: &Path) -> (u64, u64) {
     if so_thumbcache(dir) {
         if let Ok(entradas) = std::fs::read_dir(dir) {
             for e in entradas.flatten() {
-                if e.file_name().to_string_lossy().starts_with("thumbcache")
-                    && std::fs::remove_file(e.path()).is_ok() {
-                    arquivos += 1;
-                    bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                if e.file_name().to_string_lossy().starts_with("thumbcache") {
+                    let tamanho = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(e.path()).is_ok() {
+                        arquivos += 1;
+                        bytes += tamanho;
+                    }
                 }
             }
         }
@@ -441,8 +515,10 @@ pub fn limpar(dir: &Path) -> (u64, u64) {
     if let Ok(entradas) = std::fs::read_dir(dir) {
         for entrada in entradas.flatten() {
             let caminho = entrada.path();
-            let (n, b) = if caminho.is_dir() { medir(&caminho) } else { (1, entrada.metadata().map(|m| m.len()).unwrap_or(0)) };
-            let ok = if caminho.is_dir() {
+            let eh_link = entrada.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+            let eh_dir = !eh_link && caminho.is_dir();
+            let (n, b) = if eh_dir { medir(&caminho) } else { (1, entrada.metadata().map(|m| m.len()).unwrap_or(0)) };
+            let ok = if eh_dir {
                 std::fs::remove_dir_all(&caminho).is_ok()
             } else {
                 std::fs::remove_file(&caminho).is_ok()
@@ -526,7 +602,14 @@ pub fn inicializacao_listar() -> Result<Vec<(String, String)>, String> {
     }
 }
 
+fn nome_autostart_valido(nome: &str) -> bool {
+    !nome.is_empty() && !nome.contains('/') && !nome.contains('\\') && nome != ".."
+}
+
 pub fn inicializacao_desativar(nome: &str) -> Result<String, String> {
+    if sistema_atual() != Sistema::Windows && !nome_autostart_valido(nome) {
+        return Err(format!("nome inválido: {nome}"));
+    }
     let mut store: Store = backup::load();
     if sistema_atual() == Sistema::Windows {
         let lista = inicializacao_listar()?;
@@ -554,6 +637,9 @@ pub fn inicializacao_desativar(nome: &str) -> Result<String, String> {
 }
 
 pub fn inicializacao_ativar(nome: &str) -> Result<String, String> {
+    if sistema_atual() != Sistema::Windows && !nome_autostart_valido(nome) {
+        return Err(format!("nome inválido: {nome}"));
+    }
     let mut store: Store = backup::load();
     if sistema_atual() == Sistema::Windows {
         let comando = store.remove(&format!("startup:{nome}"))
@@ -592,10 +678,16 @@ pub fn debloat_remover(pacote: &str) -> Result<String, String> {
     if !crate::catalog::BLOAT.iter().any(|(p, _)| *p == pacote) {
         return Err(format!("'{pacote}' não está na lista segura de debloat; não removo fora dela"));
     }
+    if !debloat_instalados()?.iter().any(|(p, _)| *p == pacote) {
+        return Err(format!("{pacote} não está instalado; nada removido"));
+    }
     rodar("powershell", &[
         "-NoProfile", "-Command",
         &format!("Get-AppxPackage -Name '{pacote}' | Remove-AppxPackage"),
     ])?;
+    if debloat_instalados()?.iter().any(|(p, _)| *p == pacote) {
+        return Err(format!("{pacote} continua instalado; a remoção não foi concluída"));
+    }
     Ok(format!("{pacote} removido. Para voltar: Microsoft Store ou 'winget install {pacote}'"))
 }
 
