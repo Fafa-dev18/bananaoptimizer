@@ -1,6 +1,8 @@
-//! Interface gráfica (egui/eframe, glow) v3.2.0.
-//! Identidade: grafite quente + amarelo banana como único acento (<5% da
-//! tela). Motivo: arco crescente geométrico (logo, spinner, seleção).
+//! Interface gráfica (egui/eframe, glow) v3.3.0.
+//! Identidade: a mesma do site — terminal limpo em grafite quente, amarelo
+//! banana como único acento, superfícies em camadas e cantos bem
+//! arredondados, no espírito de um app de desktop bem acabado. Motivo:
+//! arco crescente geométrico (logo, spinner, seleção).
 //! Organização estilo utilitário pós-formatação: Início (presets),
 //! Instaladores, Ajustes, Configuração, Atualizações, Correções,
 //! Backup e Sobre — com terminal ao vivo mostrando cada comando real.
@@ -19,12 +21,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 // ---------- Paleta grafite quente + banana ----------
-const FUNDO: Color32 = Color32::from_rgb(0x12, 0x11, 0x10);
-const LATERAL: Color32 = Color32::from_rgb(0x0E, 0x0D, 0x0C);
-const SUPERFICIE: Color32 = Color32::from_rgb(0x1A, 0x19, 0x17);
-const ELEVADO: Color32 = Color32::from_rgb(0x22, 0x20, 0x1D);
-const BORDA: Color32 = Color32::from_rgb(0x2E, 0x2B, 0x27);
-const BORDA_FORTE: Color32 = Color32::from_rgb(0x3D, 0x39, 0x33);
+const FUNDO: Color32 = Color32::from_rgb(0x16, 0x15, 0x13);
+const LATERAL: Color32 = Color32::from_rgb(0x1C, 0x1A, 0x17);
+const SUPERFICIE: Color32 = Color32::from_rgb(0x21, 0x1F, 0x1C);
+const ELEVADO: Color32 = Color32::from_rgb(0x2B, 0x28, 0x23);
+const BORDA: Color32 = Color32::from_rgb(0x35, 0x31, 0x2B);
+const BORDA_FORTE: Color32 = Color32::from_rgb(0x47, 0x42, 0x38);
 const TEXTO: Color32 = Color32::from_rgb(0xF2, 0xEF, 0xE9);
 const TEXTO2: Color32 = Color32::from_rgb(0xB8, 0xB2, 0xA7);
 const MUTED: Color32 = Color32::from_rgb(0x8A, 0x85, 0x7B);
@@ -39,6 +41,11 @@ const INFO: Color32 = Color32::from_rgb(0x8F, 0xA3, 0xBF);
 const TERM_FUNDO: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
 const TERM_TEXTO: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xC4);
 const TERM_DIM: Color32 = Color32::from_rgb(0x7D, 0x78, 0x6E);
+// Raios generosos e consistentes: é o que separa "janela de utilitário"
+// de app de desktop bem acabado. Cartão > controle > etiqueta.
+const RAIO_CARTAO: f32 = 16.0;
+const RAIO_CONTROLE: f32 = 11.0;
+const RAIO_JANELA: f32 = 18.0;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tela {
@@ -90,7 +97,7 @@ struct Simulacao {
 
 enum Msg {
     Estados(HashMap<&'static str, Option<bool>>),
-    Info((String, String, String)),
+    Info((String, String, String, String)),
     Admin(bool),
     Simulacao(Simulacao),
     Term(&'static str, String),
@@ -110,7 +117,7 @@ pub struct App {
     expandidos: HashSet<&'static str>,
     estados: HashMap<&'static str, Option<bool>>,
     estados_prontos: bool,
-    info: Option<(String, String, String)>,
+    info: Option<(String, String, String, String)>,
     simulacao: Option<Simulacao>,
     simulando: bool,
     /// Um único trabalhador sequencial para escritas no backup/sistema.
@@ -256,10 +263,8 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let ids: Vec<&'static Item> = self.compativeis.clone();
         std::thread::spawn(move || {
-            let mut mapa = HashMap::new();
-            for item in ids {
-                mapa.insert(item.id, engine::aplicado(item));
-            }
+            // Em paralelo: cada estado é um subprocesso de leitura.
+            let mapa = engine::aplicados_lote(&ids);
             enviar(&tx, &ctx, Msg::Estados(mapa));
         });
     }
@@ -626,11 +631,15 @@ impl App {
 // ---------- Tema e componentes ----------
 fn aplicar_tema(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    style.spacing.button_padding = Vec2::new(14.0, 8.0);
+    style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+    style.spacing.button_padding = Vec2::new(16.0, 9.0);
+    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.handle_min_length = 36.0;
+    // Microinteração curta e nomeada: resposta rápida, sem bounce.
+    style.animation_time = 0.14;
     use egui::{FontFamily, FontId, TextStyle};
-    style.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
@@ -663,13 +672,24 @@ fn aplicar_tema(ctx: &egui::Context) {
         &mut v.widgets.noninteractive, &mut v.widgets.inactive,
         &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open,
     ] {
-        w.rounding = Rounding::same(7.0);
+        w.rounding = Rounding::same(RAIO_CONTROLE);
         w.expansion = 0.0;
     }
-    v.window_rounding = Rounding::same(10.0);
+    v.window_rounding = Rounding::same(RAIO_JANELA);
     v.window_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
-    v.window_shadow = egui::epaint::Shadow::NONE;
-    v.popup_shadow = egui::epaint::Shadow::NONE;
+    // Profundidade suave, como folha flutuando sobre o conteúdo.
+    v.window_shadow = egui::epaint::Shadow {
+        offset: Vec2::new(0.0, 18.0),
+        blur: 44.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(110),
+    };
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: Vec2::new(0.0, 10.0),
+        blur: 28.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(90),
+    };
     ctx.set_style(style);
 }
 
@@ -701,6 +721,25 @@ fn spinner_arco(ui: &mut egui::Ui) {
     ui.ctx().request_repaint();
 }
 
+/// Cartão padrão: superfície em camada, borda fina, canto generoso e
+/// sombra discreta. Um lugar só define o acabamento de todos os cartões.
+fn cartao(selecionado: bool) -> egui::Frame {
+    egui::Frame::default()
+        .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if selecionado { ACENTO } else { BORDA },
+        ))
+        .rounding(Rounding::same(RAIO_CARTAO))
+        .shadow(egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(46),
+        })
+        .inner_margin(egui::Margin::same(16.0))
+}
+
 fn etiqueta(ui: &mut egui::Ui, texto: &str, cor: Color32) {
     egui::Frame::default()
         .fill(SUPERFICIE)
@@ -722,8 +761,8 @@ fn botao_principal(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::Re
         habilitado,
         egui::Button::new(RichText::new(texto).size(14.0).color(cor).strong())
             .fill(fundo)
-            .rounding(Rounding::same(7.0))
-            .min_size(Vec2::new(0.0, 36.0)),
+            .rounding(Rounding::same(RAIO_CONTROLE))
+            .min_size(Vec2::new(0.0, 40.0)),
     )
 }
 
@@ -733,14 +772,14 @@ fn botao_secundario(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::R
         egui::Button::new(RichText::new(texto).size(14.0).color(TEXTO))
             .fill(ELEVADO)
             .stroke(Stroke::new(1.0_f32, BORDA_FORTE))
-            .rounding(Rounding::same(7.0))
-            .min_size(Vec2::new(0.0, 36.0)),
+            .rounding(Rounding::same(RAIO_CONTROLE))
+            .min_size(Vec2::new(0.0, 40.0)),
     )
 }
 
 /// Interruptor: ligado (amarelo) = selecionado; verde discreto = já aplicado.
 fn interruptor(ui: &mut egui::Ui, id: &'static str, ligado: bool, ja_aplicado: bool, habilitado: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(50.0, 29.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_with_time(
             egui::Id::new(("toggle", id)), ligado || ja_aplicado, 0.18);
@@ -749,14 +788,19 @@ fn interruptor(ui: &mut egui::Ui, id: &'static str, ligado: bool, ja_aplicado: b
         } else if ja_aplicado {
             Color32::from_rgb(0x2E, 0x44, 0x36)
         } else {
-            ELEVADO
+            BORDA_FORTE
         };
         let painter = ui.painter();
         painter.rect(rect, Rounding::same(999.0), trilho,
             Stroke::new(1.0_f32, if ligado { ACENTO } else { BORDA_FORTE }));
-        let x = rect.left() + 12.0 + t * (rect.width() - 24.0);
-        let circulo = if ligado { SOBRE_ACENTO } else if ja_aplicado { SUCESSO } else { TEXTO2 };
-        painter.circle_filled(egui::pos2(x, rect.center().y), 8.0, circulo);
+        let x = rect.left() + 14.5 + t * (rect.width() - 29.0);
+        let circulo = if ligado { SOBRE_ACENTO } else if ja_aplicado { SUCESSO } else { TEXTO };
+        painter.circle_filled(
+            egui::pos2(x, rect.center().y + 1.0),
+            11.0,
+            Color32::from_black_alpha(70),
+        );
+        painter.circle_filled(egui::pos2(x, rect.center().y), 11.0, circulo);
     }
     if habilitado {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -793,9 +837,14 @@ fn grade<F: FnMut(&mut egui::Ui, usize, f32)>(ui: &mut egui::Ui, total: usize, l
 }
 
 fn cabecalho(ui: &mut egui::Ui, titulo: &str, subtitulo: &str) {
-    ui.label(RichText::new(titulo).size(20.0).strong().color(TEXTO));
-    ui.label(RichText::new(subtitulo).size(14.0).color(TEXTO2));
-    ui.add_space(12.0);
+    ui.label(RichText::new(titulo).size(27.0).strong().color(TEXTO));
+    ui.add_space(2.0);
+    ui.label(RichText::new(subtitulo).size(14.5).color(TEXTO2));
+    ui.add_space(18.0);
+}
+
+fn titulo_secao(ui: &mut egui::Ui, texto: &str) {
+    ui.label(RichText::new(texto).size(16.5).strong().color(TEXTO));
 }
 
 impl App {
@@ -808,12 +857,7 @@ impl App {
         let estado = self.estado(item.id);
         let ja_aplicado = estado == Some(true);
         let habilitado = !self.ocupado && self.simulacao.is_none();
-        egui::Frame::default()
-            .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
-            .stroke(Stroke::new(1.0_f32, if selecionado { ACENTO } else { BORDA }))
-            .rounding(Rounding::same(10.0))
-            .inner_margin(egui::Margin::same(14.0))
-            .show(ui, |ui| {
+        cartao(selecionado).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let mut marcado = selecionado;
                     if ui.add_enabled(habilitado, egui::Checkbox::new(&mut marcado, "")).changed() {
@@ -825,7 +869,7 @@ impl App {
                         self.simulacao = None;
                     }
                     ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 58.0).max(120.0));
+                        ui.set_max_width((ui.available_width() - 112.0).max(120.0));
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(item.nome).size(15.0).strong().color(TEXTO));
                             match item.risco {
@@ -886,7 +930,7 @@ impl App {
                     egui::Frame::default()
                         .fill(FUNDO)
                         .stroke(Stroke::new(1.0_f32, BORDA))
-                        .rounding(Rounding::same(7.0))
+                        .rounding(Rounding::same(RAIO_CONTROLE))
                         .inner_margin(egui::Margin::same(10.0))
                         .show(ui, |ui| {
                             ui.label(RichText::new(format!("Aviso: {}", item.aviso)).size(13.0).color(TEXTO2));
@@ -938,13 +982,14 @@ impl App {
     fn tela_inicio(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Seu PC, sem complicação",
             "Escolha um conjunto pronto ou monte suas alterações em Ajustes. Nada muda antes da simulação.");
-        let (so, mem, disco) = self.info.clone()
-            .unwrap_or_else(|| ("Detectando…".into(), "…".into(), "…".into()));
+        let (so, mem, disco, gpu) = self.info.clone()
+            .unwrap_or_else(|| ("Detectando…".into(), "…".into(), "…".into(), "…".into()));
         let aplicadas = self.estados.values().filter(|v| **v == Some(true)).count();
         let stats: Vec<(&str, String)> = vec![
             ("Sistema", so),
             ("Memória", mem),
             ("Disco", disco),
+            ("Placa de vídeo", gpu),
             ("Ajustes já ativos", if self.estados_prontos {
                 format!("{aplicadas} de {} opções", self.compativeis.len())
             } else {
@@ -954,7 +999,7 @@ impl App {
         grade(ui, stats.len(), 200.0, |ui, i, _| {
             let (rotulo, valor) = &stats[i];
             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width() - 24.0);
                     ui.label(RichText::new(*rotulo).size(11.0).color(MUTED).strong());
@@ -962,7 +1007,7 @@ impl App {
                 });
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("Conjuntos prontos").size(15.0).strong().color(TEXTO));
+        titulo_secao(ui, "Conjuntos prontos");
         ui.label(RichText::new(
             "Núcleo só com risco baixo, pré-marcado na simulação. Extras de risco médio nunca vêm marcados: você opta um a um.")
             .size(13.0).color(TEXTO2));
@@ -995,17 +1040,18 @@ impl App {
         grade(ui, cartoes.len(), 280.0, |ui, i, _| {
             let c = &cartoes[i];
             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width() - 28.0);
                     ui.label(RichText::new(c.def.nome).size(15.0).strong().color(TEXTO));
                     ui.label(RichText::new(c.def.promessa).size(13.0).color(TEXTO2));
                     ui.label(RichText::new(c.def.para_quem).size(11.0).color(MUTED));
                     ui.add_space(4.0);
+                    let plural = if c.total == 1 { "alteração" } else { "alterações" };
                     ui.label(RichText::new(if c.total > 0 && c.ativas == c.total {
-                        format!("tudo ativo neste sistema ({} alterações)", c.total)
+                        format!("tudo ativo neste sistema ({} {plural})", c.total)
                     } else {
-                        format!("{} alterações • {} já ativas • risco baixo{}", c.total, c.ativas,
+                        format!("{} {plural} • {} já ativas • risco baixo{}", c.total, c.ativas,
                             if c.extras > 0 { format!(" • +{} extras opcionais", c.extras) } else { String::new() })
                     }).size(11.0).color(MUTED));
                     ui.horizontal_wrapped(|ui| {
@@ -1022,7 +1068,7 @@ impl App {
             self.abrir_preset(def);
         }
         egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(RichText::new("Como ele trabalha").size(15.0).strong().color(TEXTO));
                 ui.label(RichText::new(
@@ -1098,7 +1144,7 @@ impl App {
              Nenhum instalador embutido, nenhum download de site duvidoso.");
         if engine::sistema_atual() != Sistema::Windows {
             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(
                         "Instalador automático é recurso do Windows (winget). No Linux, use o \
@@ -1135,7 +1181,7 @@ impl App {
                 }
                 Some((false, _)) => {
                     egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-                        .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
                         .show(ui, |ui| {
                             ui.label(RichText::new("winget não encontrado neste PC").size(15.0).strong().color(AVISO));
                             ui.label(RichText::new(
@@ -1180,11 +1226,8 @@ impl App {
             }
             let ja = instalados.contains(inst.id);
             let selecionado = self.inst_sel.contains(inst.id);
-            egui::Frame::default()
-                .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
-                .stroke(Stroke::new(1.0_f32, if selecionado { ACENTO } else { BORDA }))
-                .rounding(Rounding::same(10.0))
-                .inner_margin(egui::Margin::same(12.0))
+            cartao(selecionado)
+                .inner_margin(egui::Margin::same(14.0))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let mut marcado = selecionado;
@@ -1215,7 +1258,7 @@ impl App {
         }
         // Drivers: só caminho oficial.
         ui.add_space(14.0);
-        ui.label(RichText::new("Drivers").size(15.0).strong().color(TEXTO));
+        titulo_secao(ui, "Drivers");
         ui.label(RichText::new(
             "Driver se baixa do fabricante ou pelo Windows Update — nunca de \"atualizador de driver\" \
              genérico, que troca driver bom por errado e é porta de entrada de propaganda/malware. \
@@ -1233,7 +1276,7 @@ impl App {
     fn tela_configuracao(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Configuração",
             "Inicialização, serviços, energia, disco e apps pré-instalados.");
-        ui.label(RichText::new("Programas que abrem ao ligar").size(15.0).strong().color(TEXTO));
+        titulo_secao(ui, "Programas que abrem ao ligar");
         ui.label(RichText::new(
             "Desligar aqui não desinstala nada. É o maior ganho real de tempo de boot.")
             .size(13.0).color(TEXTO2));
@@ -1262,7 +1305,7 @@ impl App {
                 Ok(lista) => {
                     for (nome, detalhe) in lista {
                         egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
+                            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {
                                     ui.vertical(|ui| {
@@ -1319,7 +1362,7 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        ui.label(RichText::new("Serviços, energia e disco").size(15.0).strong().color(TEXTO));
+        titulo_secao(ui, "Serviços, energia e disco");
         ui.label(RichText::new(
             "Serviço vai para Manual, nunca Desativado. SSD recebe só TRIM; HD, desfragmentação oficial.")
             .size(13.0).color(TEXTO2));
@@ -1330,7 +1373,7 @@ impl App {
         self.lista_itens(ui, itens, true);
         if engine::sistema_atual() == Sistema::Windows {
             ui.add_space(14.0);
-            ui.label(RichText::new("Apps pré-instalados removíveis (debloat)").size(15.0).strong().color(TEXTO));
+            titulo_secao(ui, "Apps pré-instalados removíveis (debloat)");
             ui.label(RichText::new(
                 "Remover é risco médio: para voltar, só reinstalando pela Microsoft Store. Um a um, sem lista cega.")
                 .size(13.0).color(TEXTO2));
@@ -1359,7 +1402,7 @@ impl App {
                     Ok(lista) => {
                         for (pacote, nome) in lista {
                             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
+                                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
                                 .show(ui, |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.vertical(|ui| {
@@ -1406,7 +1449,7 @@ impl App {
         cabecalho(ui, "Atualizações",
             "Pausar com prazo e política oficial — nunca matar serviço no escuro.");
         egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(RichText::new("Aviso importante").size(15.0).strong().color(AVISO));
                 ui.label(RichText::new(
@@ -1447,7 +1490,7 @@ impl App {
         cabecalho(ui, "Backup e desfazer",
             "Cada aplicação guarda o estado anterior antes de mudar qualquer coisa.");
         egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(14.0))
+            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(RichText::new(format!("Arquivo: {}", backup::backup_path().display()))
                     .size(13.0).color(TEXTO2));
@@ -1478,7 +1521,7 @@ impl App {
                 self.confirmar_desfazer_tudo = true;
             }
             ui.add_space(14.0);
-            ui.label(RichText::new("Registros guardados").size(15.0).strong().color(TEXTO));
+            titulo_secao(ui, "Registros guardados");
             ui.add_space(6.0);
             for (chave, valor) in &self.backup_cache {
                 ui.label(RichText::new(format!("{chave} = {valor}"))
@@ -1495,11 +1538,11 @@ impl App {
             env!("CARGO_PKG_VERSION"), catalog::CATALOGO.len()))
             .size(14.0).color(TEXTO2));
         ui.add_space(12.0);
-        ui.label(RichText::new("O que não fazemos, e por quê").size(15.0).strong().color(TEXTO));
+        titulo_secao(ui, "O que não fazemos, e por quê");
         ui.add_space(8.0);
         for (mito, motivo) in catalog::NAO_FAZ {
             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(12.0))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(*mito).size(14.0).strong().color(TEXTO));
                     ui.label(RichText::new(*motivo).size(13.0).color(TEXTO2));
@@ -1512,8 +1555,23 @@ impl App {
 impl App {
     fn painel_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Terminal — comandos reais que o programa executa")
-                .size(13.0).strong().color(TEXTO));
+            // Cabeçalho de janela de terminal, como no site: três pontos
+            // discretos, título em fonte mono e nada de enfeite além disso.
+            for cor in [
+                Color32::from_rgb(0xE0, 0x6C, 0x5F),
+                ACENTO,
+                SUCESSO,
+            ] {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 5.5, cor);
+            }
+            ui.add_space(4.0);
+            logo(ui, 18.0);
+            ui.label(RichText::new("Terminal ao vivo")
+                .size(13.0).strong().color(TEXTO).monospace());
+            ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .size(11.0).color(MUTED).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Fechar").clicked() {
                     self.terminal_aberto = false;
@@ -1530,12 +1588,24 @@ impl App {
         });
         ui.add_space(4.0);
         egui::Frame::default().fill(TERM_FUNDO).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0))
+            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(16.0))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new("banana@optimizer")
+                                .size(12.5).color(SUCESSO).monospace().strong());
+                            ui.label(RichText::new("~ %")
+                                .size(12.5).color(TERM_DIM).monospace());
+                            ui.label(RichText::new(if self.terminal.is_empty() {
+                                "aguardando simulação…"
+                            } else {
+                                "comandos reais executados"
+                            }).size(12.5).color(TERM_TEXTO).monospace());
+                        });
                         if self.terminal.is_empty() {
                             ui.label(RichText::new(
                                 "Nada executado ainda. Simule ou aplique algo: cada comando aparece aqui.")
@@ -1726,9 +1796,14 @@ impl eframe::App for App {
 
         // Topo: assinatura + busca sempre visível + terminal
         egui::TopBottomPanel::top("topo")
-            .frame(egui::Frame::default().fill(LATERAL)
-                .inner_margin(egui::Margin::symmetric(14.0, 8.0)))
+            .frame(egui::Frame::default().fill(FUNDO)
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
             .show(ctx, |ui| {
+              egui::Frame::default().fill(LATERAL)
+                .stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(RAIO_CARTAO))
+                .inner_margin(egui::Margin::symmetric(16.0, 10.0))
+                .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     logo(ui, 30.0);
                     ui.horizontal(|ui| {
@@ -1742,13 +1817,13 @@ impl eframe::App for App {
                     }
                     let busca_w = (largura * 0.32).clamp(100.0, 340.0);
                     let resp = ui.add(egui::TextEdit::singleline(&mut self.busca)
-                        .hint_text("Buscar ajuste: jogo, rede, privacidade…")
+                        .hint_text("Buscar ajuste — jogo, rede, privacidade…")
                         .desired_width(busca_w));
                     if resp.changed() && !self.busca.is_empty() {
                         self.tela = Tela::Ajustes;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let rotulo = if self.terminal_aberto { "Terminal ▾" } else { "Terminal ▸" };
+                        let rotulo = if self.terminal_aberto { "Fechar terminal" } else { "Terminal" };
                         if botao_secundario(ui, rotulo, true).clicked() {
                             self.terminal_aberto = !self.terminal_aberto;
                         }
@@ -1760,13 +1835,14 @@ impl eframe::App for App {
                         }
                     });
                 });
+                });
             });
 
         // Janela estreita: navegação vira chips horizontais
         if largura < 680.0 {
             egui::TopBottomPanel::top("chips")
-                .frame(egui::Frame::default().fill(LATERAL)
-                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)))
+                .frame(egui::Frame::default().fill(FUNDO)
+                    .inner_margin(egui::Margin::symmetric(14.0, 2.0)))
                 .show(ctx, |ui| {
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1784,9 +1860,14 @@ impl eframe::App for App {
         // Rodapé contextual: progresso ou ações da seleção
         if self.progresso.is_some() || !self.selecionados.is_empty() {
             egui::TopBottomPanel::bottom("rodape")
-                .frame(egui::Frame::default().fill(LATERAL)
+                .frame(egui::Frame::default().fill(FUNDO)
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
                 .show(ctx, |ui| {
+                  egui::Frame::default().fill(LATERAL)
+                    .stroke(Stroke::new(1.0_f32, BORDA))
+                    .rounding(Rounding::same(RAIO_CARTAO))
+                    .inner_margin(egui::Margin::symmetric(16.0, 12.0))
+                    .show(ui, |ui| {
                     if let Some(p) = self.progresso.clone() {
                         ui.horizontal(|ui| {
                             spinner_arco(ui);
@@ -1834,6 +1915,7 @@ impl eframe::App for App {
                             });
                         });
                     }
+                    });
                 });
         }
 
@@ -1842,13 +1924,13 @@ impl eframe::App for App {
             egui::SidePanel::right("terminal")
                 .exact_width(420.0)
                 .resizable(false)
-                .frame(egui::Frame::default().fill(LATERAL)
+                .frame(egui::Frame::default().fill(FUNDO)
                     .inner_margin(egui::Margin::same(12.0)))
                 .show(ctx, |ui| self.painel_terminal(ui));
         } else if self.terminal_aberto {
             egui::TopBottomPanel::bottom("terminal")
                 .exact_height(240.0)
-                .frame(egui::Frame::default().fill(LATERAL)
+                .frame(egui::Frame::default().fill(FUNDO)
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
                 .show(ctx, |ui| self.painel_terminal(ui));
         }
@@ -1865,64 +1947,112 @@ impl eframe::App for App {
             egui::SidePanel::left("lateral")
                 .exact_width(largura_lateral)
                 .resizable(false)
-                .frame(egui::Frame::default().fill(LATERAL)
-                    .inner_margin(egui::Margin::same(10.0)))
+                .frame(egui::Frame::default().fill(FUNDO)
+                    .inner_margin(egui::Margin::symmetric(12.0, 2.0)))
                 .show(ctx, |ui| {
+                  egui::Frame::default().fill(LATERAL)
+                    .stroke(Stroke::new(1.0_f32, BORDA))
+                    .rounding(Rounding::same(RAIO_JANELA))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                    ui.set_min_height((ui.available_height() - 20.0).max(0.0));
+                    if !rail {
+                        ui.label(RichText::new("MENU").size(10.5).color(MUTED).strong());
+                        ui.add_space(6.0);
+                    }
                     for (tela, nome, sigla) in TELAS {
                         let ativo = self.tela == tela;
-                        let resp = egui::Frame::default()
-                            .fill(if ativo { ACENTO_FUNDO } else { Color32::TRANSPARENT })
-                            .rounding(Rounding::same(7.0))
-                            .inner_margin(egui::Margin::symmetric(10.0, 9.0))
-                            .show(ui, |ui| {
-                                ui.set_min_width(largura_lateral - 40.0);
-                                ui.horizontal(|ui| {
-                                    if rail {
-                                        // rail estreito: só a sigla, fundo marca a seleção
-                                    } else if ativo {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            Vec2::splat(16.0), egui::Sense::hover());
-                                        desenhar_arco(ui.painter(), rect.center(), 6.5, ACENTO, 0.0);
-                                    } else {
-                                        ui.add_space(16.0);
-                                    }
-                                    ui.label(RichText::new(if rail { sigla } else { nome })
-                                        .size(14.0)
-                                        .color(if ativo { TEXTO } else { TEXTO2 })
-                                        .strong());
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click())
-                            .on_hover_text(nome);
+                        let largura_item = (largura_lateral - 44.0).max(36.0);
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(largura_item, 44.0),
+                            egui::Sense::click(),
+                        );
+                        if ui.is_rect_visible(rect) {
+                            let fundo = if ativo {
+                                ACENTO_FUNDO
+                            } else if resp.hovered() {
+                                ELEVADO
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let painter = ui.painter();
+                            painter.rect(
+                                rect,
+                                Rounding::same(12.0),
+                                fundo,
+                                if ativo {
+                                    Stroke::new(1.0_f32, ACENTO)
+                                } else {
+                                    Stroke::NONE
+                                },
+                            );
+                            // Azulejo do ícone: sigla em mono sobre superfície.
+                            let tile = egui::Rect::from_center_size(
+                                egui::pos2(rect.left() + 22.0, rect.center().y),
+                                Vec2::splat(30.0),
+                            );
+                            painter.rect(
+                                tile,
+                                Rounding::same(9.0),
+                                if ativo { ACENTO } else { ELEVADO },
+                                Stroke::new(1.0_f32, BORDA),
+                            );
+                            painter.text(
+                                tile.center(),
+                                egui::Align2::CENTER_CENTER,
+                                sigla,
+                                egui::FontId::monospace(11.0),
+                                if ativo { SOBRE_ACENTO } else { TEXTO2 },
+                            );
+                            if !rail {
+                                painter.text(
+                                    egui::pos2(rect.left() + 46.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    nome,
+                                    egui::FontId::proportional(14.0),
+                                    if ativo { TEXTO } else { TEXTO2 },
+                                );
+                            }
+                        }
+                        let resp = resp
+                            .on_hover_text(nome)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                ativo,
+                                nome,
+                            )
+                        });
                         if resp.clicked() && !self.ocupado && !modal_aberto {
                             self.tela = tela;
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                     }
-                    if !rail {
-                        ui.add_space(16.0);
-                        egui::Frame::default().fill(SUPERFICIE)
-                            .stroke(Stroke::new(1.0_f32, BORDA))
-                            .rounding(Rounding::same(10.0))
-                            .inner_margin(egui::Margin::same(12.0))
+                    if !rail && ui.available_height() > 170.0 {
+                        ui.add_space(14.0);
+                        cartao(false)
+                            .inner_margin(egui::Margin::same(14.0))
                             .show(ui, |ui| {
                                 ui.label(RichText::new("Tudo acontece no seu PC")
                                     .size(13.0).strong().color(TEXTO));
                                 ui.label(RichText::new("Sem conta e sem enviar seus dados.")
-                                    .size(11.0).color(MUTED));
+                                    .size(11.5).color(MUTED));
                             });
                     }
+                    });
                 });
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(FUNDO)
-                .inner_margin(egui::Margin::same(20.0)))
+                .inner_margin(egui::Margin::symmetric(26.0, 22.0)))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!modal_aberto, |ui| {
+                    let largura_conteudo = ui.available_width().min(1020.0);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(980.0);
+                        ui.set_max_width(largura_conteudo);
                         match self.tela {
                             Tela::Inicio => self.tela_inicio(ui),
                             Tela::Instaladores => self.tela_instaladores(ui),
@@ -1973,14 +2103,45 @@ impl eframe::App for App {
     }
 }
 
+/// Ícone do programa: arco crescente banana sobre grafite, gerado em código
+/// (sem arquivo externo). Usado na janela e na barra de tarefas; o .ico em
+/// assets/ é a mesma arte para o executável/atalho no Windows.
+fn icone_programa() -> egui::IconData {
+    const N: u32 = 64;
+    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let (fx, fy) = (x as f32 / N as f32, y as f32 / N as f32);
+            // fundo arredondado grafite
+            let (cx, cy) = (fx - 0.5, fy - 0.5);
+            let dentro = cx.abs() < 0.5 && cy.abs() < 0.5
+                && (cx.abs() < 0.38 || cy.abs() < 0.38
+                    || (cx.abs() - 0.38).powi(2) + (cy.abs() - 0.38).powi(2) < 0.12_f32.powi(2));
+            // crescente: círculo grande menos círculo deslocado
+            let d1 = ((fx - 0.46).powi(2) + (fy - 0.54).powi(2)).sqrt();
+            let d2 = ((fx - 0.62).powi(2) + (fy - 0.38).powi(2)).sqrt();
+            let px: [u8; 4] = if !dentro {
+                [0, 0, 0, 0]
+            } else if d1 < 0.34 && d2 > 0.30 {
+                [0xEB, 0xC3, 0x3F, 255]
+            } else {
+                [0x16, 0x15, 0x13, 255]
+            };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    egui::IconData { rgba, width: N, height: N }
+}
+
 pub fn run() -> i32 {
     #[cfg(windows)]
     esconder_console();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
+            .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([640.0, 480.0])
-            .with_title("BananaOptimizer"),
+            .with_title("BananaOptimizer")
+            .with_icon(icone_programa()),
         ..Default::default()
     };
     match eframe::run_native(
