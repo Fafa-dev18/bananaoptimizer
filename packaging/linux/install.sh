@@ -120,9 +120,9 @@ download() {
 
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL --proto '=https' --tlsv1.2 --retry 2 \
-      -o "$destination" "$url"
+      -o "$destination" "$url" 2>/dev/null
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --https-only -O "$destination" "$url"
+    wget -q --https-only -O "$destination" "$url" 2>/dev/null
   else
     fail "instale curl ou wget e rode o comando de novo."
   fi
