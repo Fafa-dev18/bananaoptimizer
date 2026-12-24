@@ -1,5 +1,8 @@
 # BananaOptimizer
 
+**[Site e download](https://bananaoptimizer.vercel.app/)** ·
+[Última release](https://github.com/Fafa-dev18/bananaoptimizer/releases/latest)
+
 Otimizador leve e portável para Windows e Linux, em Rust, **com interface
 gráfica** e **sem tweak milagroso**.
 
@@ -59,11 +62,11 @@ amarelo banana como único acento.
 
 ## Como baixar e usar
 
-A interface nova é a **v3.4.0**, ainda sem release publicada. Na aba
-**Releases** do repositório, o pacote disponível continua sendo o da
-versão **v3.2.0**:
+A versão atual é a **v3.4.0**, publicada no
+[site](https://bananaoptimizer.vercel.app/) e na aba **Releases** do
+repositório:
 
-- **Windows:** baixe `BananaOptimizer-Portable-v3.2.0.zip`, extraia a pasta
+- **Windows:** baixe `BananaOptimizer-Portable-v3.4.0.zip`, extraia a pasta
   onde quiser (não instala nada) e dê **dois cliques** em
   `BananaOptimizer.exe`: a interface abre. Para itens marcados
   "administrador", clique com o botão direito → **Executar como
