@@ -9,9 +9,12 @@ dura: **nenhum item entra sem explicação em português claro, ganho honesto
 declarado, risco e desfazer**. Identidade própria: grafite quente com
 amarelo banana como único acento.
 
-- **Interface gráfica leve e responsiva** (egui): abrir com dois cliques,
-  sem instalar nada. Executável único, portátil. A janela reflui de
-  1180×760 até 640×480 (lateral vira rail de ícones e depois chips).
+- **Interface gráfica leve e responsiva** (egui), na mesma identidade do
+  site: terminal limpo em grafite quente, amarelo banana como único
+  acento, barra superior e lateral flutuantes, cartões com cantos bem
+  arredondados e interruptores grandes. Abrir com dois cliques, sem
+  instalar nada. Executável único, portátil. A janela reflui de
+  1240×800 até 640×480 (lateral vira rail de ícones e depois chips).
 - **87 opções reais** organizadas por categoria, com busca no topo, caixa
   de marcar por item/categoria/tela e interruptor por item. Marcar só
   **seleciona**: nada muda antes da simulação.
@@ -28,8 +31,16 @@ amarelo banana como único acento.
   item atual pelo nome, contadores de ok/falha e cancelar entre itens.
   Nada de porcentagem por tempo.
 - **Backup antes de mexer:** o estado anterior de cada ajuste vai para
-  `banana-backup.json`, ao lado do executável. Desfazer por item ou tudo.
-- **Instaladores pós-formatação** via **winget** (gerenciador oficial da
+  `banana-backup.json`, ao lado do executável (se a pasta for protegida,
+  vai para a pasta de dados do usuário). A gravação é atômica — queda de
+  energia no meio não trunca o backup — e reaplicar nunca sobrescreve o
+  estado original. Desfazer por item ou tudo.
+- **Motor rápido e honesto:** estados de todos os itens são conferidos em
+  paralelo ao abrir; item que já está como pedido não é regravado; depois
+  de gravar, o programa relê e só declara aplicado se confirmou. A saída
+  de cada comando aparece no terminal enquanto ele roda, sem piscar
+  janela de console, e leitura travada tem limite de tempo.
+- **45 instaladores pós-formatação** via **winget** (gerenciador oficial da
   Microsoft): navegadores, comunicação, mídia, documentos, ferramentas e
   jogos, com conferência do comando antes de instalar. Driver só pelo
   caminho oficial (Windows Update e sites dos fabricantes) — nenhum
@@ -38,7 +49,9 @@ amarelo banana como único acento.
 
 ## Como baixar e usar
 
-Na aba **Releases** do repositório, baixe o pacote da versão **v3.2.0**:
+A interface nova é a **v3.3.0**, ainda sem release publicada. Na aba
+**Releases** do repositório, o pacote disponível continua sendo o da
+versão **v3.2.0**:
 
 - **Windows:** baixe `BananaOptimizer-Portable-v3.2.0.zip`, extraia a pasta
   onde quiser (não instala nada) e dê **dois cliques** em
@@ -47,10 +60,27 @@ Na aba **Releases** do repositório, baixe o pacote da versão **v3.2.0**:
   administrador**. O backup (`banana-backup.json`) fica ao lado do
   executável, na mesma pasta extraída — não apague essa pasta se quiser
   desfazer depois.
-- **Linux:** o release atual traz só o pacote Windows. No Linux, compile
-  do código (seção abaixo) e rode `./target/release/bananaoptimizer`.
+- **Linux x86_64:** instale pelo terminal, sem `sudo`:
 
-Na interface, as telas são: **Início** (presets), **Instaladores**,
+  ```bash
+  curl -fsSL https://bananaoptimizer.vercel.app/install.sh | sh
+  bananaoptimizer ajuda
+  bananaoptimizer simular essencial
+  bananaoptimizer
+  ```
+
+  O instalador confere o SHA-256, instala em `~/.local/bin/bananaoptimizer`
+  e cria atalho no menu de aplicativos. O último comando abre a interface
+  gráfica. Se preferir o pacote portátil, baixe
+  `BananaOptimizer-linux-x86_64-v3.3.0.tar.gz` no
+  [site](https://bananaoptimizer.vercel.app/), abaixo do download do Windows.
+
+A interface abre no **modo simples**, feito para quem só quer limpar o
+lixo e dar uma otimizada básica: três ações grandes em linguagem comum
+(**Limpar o lixo do PC**, **Otimização básica**, **Meu PC está lento**),
+prévia do que vai acontecer antes de confirmar e só três telas (Início,
+Desfazer alterações, Sobre). O botão **Avançado** no topo mostra tudo:
+as telas são **Início** (presets), **Instaladores**,
 **Ajustes**, **Configuração** (inicialização, serviços, energia, disco,
 debloat), **Atualizações**, **Correções**, **Backup e desfazer** e
 **Sobre e limites**. Escolha um preset ou marque ajustes, clique em
@@ -143,8 +173,11 @@ cargo test
 
 ```
 src/main.rs      entrada: interface gráfica ou comandos de terminal
-src/gui.rs       interface egui (grafite + banana, terminal ao vivo)
+src/gui.rs       interface egui (terminal limpo grafite + banana, cantos arredondados)
 src/catalog.rs   catálogo: itens, presets, instaladores, mitos recusados
+assets/          ícone do programa (SVG/PNG/ICO, arco crescente banana)
+packaging/linux/ instalador, atalho, ícone e workflow de release do Linux
+docs/mockup-interface.html  mockup da interface terminal clean
 src/engine.rs    detectar estado, simular, aplicar, desfazer, eventos
 src/backup.rs    backup JSON do estado anterior
 ```

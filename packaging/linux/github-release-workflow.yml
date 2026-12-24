@@ -1,0 +1,178 @@
+# Workflow de release proposto para substituir .github/workflows/release.yml.
+# Ele mantém o pacote Windows atual e adiciona o pacote Linux x86_64 com
+# nome estável, para o instalador sempre encontrar a versão mais recente em:
+# releases/latest/download/BananaOptimizer-linux-x86_64.tar.gz
+
+name: Build BananaOptimizer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain (GNU target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          target: x86_64-pc-windows-gnu
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-windows-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: cargo-registry-windows-
+
+      - name: Run tests
+        working-directory: ./app
+        run: cargo test --release
+
+      - name: Build release
+        working-directory: ./app
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Verify executable exists
+        shell: pwsh
+        run: |
+          $exe = "app\target\x86_64-pc-windows-gnu\release\banana-optimizer.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Executable not found at $exe"
+            exit 1
+          }
+          Write-Host "Found: $exe"
+
+      - name: Create portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "portable\BananaOptimizer"
+          Copy-Item "app\target\x86_64-pc-windows-gnu\release\banana-optimizer.exe" -Destination "portable\BananaOptimizer\BananaOptimizer.exe"
+          Set-Content -Path "portable\BananaOptimizer\portable.txt" -Value "1"
+          Copy-Item "LICENSE" -Destination "portable\BananaOptimizer\LICENSE" -ErrorAction SilentlyContinue
+          Copy-Item "README.md" -Destination "portable\BananaOptimizer\README.md" -ErrorAction SilentlyContinue
+          $zipName = if ("${{ github.ref_type }}" -eq "tag") {
+            "BananaOptimizer-Portable-${{ github.ref_name }}.zip"
+          } else {
+            "BananaOptimizer-Portable-dev.zip"
+          }
+          if (Test-Path $zipName) { Remove-Item $zipName -Force }
+          Compress-Archive -Path "portable\BananaOptimizer\*" -DestinationPath $zipName -Force
+          Write-Host "Created: $zipName"
+          Get-Item $zipName | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BananaOptimizer-windows
+          path: BananaOptimizer-Portable-*.zip
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgl1-mesa-dev libx11-dev libxkbcommon-dev libwayland-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-linux-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: cargo-registry-linux-
+
+      - name: Run tests
+        working-directory: ./app
+        run: cargo test --release
+
+      - name: Build release
+        working-directory: ./app
+        run: cargo build --release
+
+      - name: Test terminal commands
+        run: |
+          ./app/target/release/banana-optimizer ajuda
+          ./app/target/release/banana-optimizer lista
+          ./app/target/release/banana-optimizer simular essencial
+
+      - name: Create Linux package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux
+          cp app/target/release/banana-optimizer dist-linux/bananaoptimizer
+          cp packaging/linux/bananaoptimizer.svg dist-linux/bananaoptimizer.svg
+          cp packaging/linux/bananaoptimizer.desktop dist-linux/bananaoptimizer.desktop
+          cp packaging/linux/README.md dist-linux/README.md
+          cp LICENSE dist-linux/LICENSE
+          chmod 755 dist-linux/bananaoptimizer
+          tar -czf BananaOptimizer-linux-x86_64.tar.gz -C dist-linux \
+            bananaoptimizer bananaoptimizer.svg bananaoptimizer.desktop README.md LICENSE
+          tar -tzf BananaOptimizer-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BananaOptimizer-linux
+          path: BananaOptimizer-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs:
+      - build-windows
+      - build-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum BananaOptimizer-Portable-*.zip BananaOptimizer-linux-x86_64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/BananaOptimizer-Portable-*.zip
+            dist/BananaOptimizer-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

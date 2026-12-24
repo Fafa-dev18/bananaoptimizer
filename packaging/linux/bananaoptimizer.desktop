@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=BananaOptimizer
+Comment=Otimizador leve, com simulação antes de aplicar e desfazer por item
+Exec=bananaoptimizer
+Icon=bananaoptimizer
+Terminal=false
+Categories=System;Utility;
+Keywords=otimizar;sistema;linux;ajustes;
+StartupNotify=true
