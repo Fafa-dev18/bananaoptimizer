@@ -6,34 +6,110 @@ use std::path::PathBuf;
 
 pub type Store = BTreeMap<String, String>;
 
-pub fn backup_path() -> PathBuf {
+/// Candidatos em ordem: ao lado do executável (portátil, o combinado) e,
+/// se essa pasta for protegida (ex.: Arquivos de Programas), a pasta de
+/// dados do usuário. Nunca exige escrita em pasta protegida.
+fn candidatos() -> Vec<PathBuf> {
+    let mut v = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            return dir.join("banana-backup.json");
+            v.push(dir.join("banana-backup.json"));
         }
     }
-    PathBuf::from("banana-backup.json")
+    if v.is_empty() {
+        v.push(PathBuf::from("banana-backup.json"));
+    }
+    let dados = if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+        })
+    };
+    if let Some(d) = dados {
+        let p = d.join("BananaOptimizer").join("banana-backup.json");
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
+    v
+}
+
+/// Onde o backup está (ou ficaria): primeiro candidato que já existe;
+/// senão, o portátil ao lado do executável.
+pub fn backup_path() -> PathBuf {
+    let cs = candidatos();
+    cs.iter().find(|p| p.exists()).cloned().unwrap_or_else(|| cs[0].clone())
 }
 
 pub fn load() -> Store {
-    let path = backup_path();
-    match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text).unwrap_or_default(),
-        Err(_) => Store::new(),
+    // Primeiro candidato legível vence; corrompido não vira "vazio"
+    // silencioso se houver cópia boa no outro lugar.
+    for path in candidatos() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(store) = parse(&text) {
+                return store;
+            }
+        }
     }
+    Store::new()
+}
+
+fn gravar_atomico(path: &std::path::Path, conteudo: &str) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;
+        }
+    }
+    // Temporário no mesmo diretório + rename: queda de energia no meio
+    // nunca deixa o backup truncado (o antigo continua íntegro).
+    let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
+    let gravar = |tmp: &std::path::Path| -> Result<(), String> {
+        let mut f = std::fs::File::create(tmp)
+            .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))?;
+        f.write_all(conteudo.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))
+    };
+    if let Err(e) = gravar(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // Windows: rename não sobrescreve; remove o destino só depois do
+    // temporário pronto e sincronizado.
+    #[cfg(windows)]
+    let _ = std::fs::remove_file(path);
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("não consegui gravar {}: {e}", path.display())
+    })
 }
 
 pub fn save(store: &Store) -> Result<(), String> {
-    let path = backup_path();
-    // Backup existente ilegível nunca é sobrescrito em silêncio: guarda
-    // uma cópia .corrompido para recuperação manual.
-    if let Ok(texto) = std::fs::read_to_string(&path) {
-        if parse(&texto).is_err() {
-            let _ = std::fs::copy(&path, path.with_extension("json.corrompido"));
+    let conteudo = render(store);
+    let mut ultimo_erro = String::new();
+    for path in candidatos() {
+        // Backup existente ilegível nunca é sobrescrito em silêncio:
+        // só grava por cima depois da cópia .corrompido confirmada.
+        if let Ok(texto) = std::fs::read_to_string(&path) {
+            if parse(&texto).is_err()
+                && std::fs::copy(&path, path.with_extension("json.corrompido")).is_err()
+            {
+                ultimo_erro = format!(
+                    "{} está corrompido e não consegui guardar a cópia; nada foi sobrescrito",
+                    path.display()
+                );
+                continue;
+            }
+        }
+        match gravar_atomico(&path, &conteudo) {
+            Ok(()) => return Ok(()),
+            Err(e) => ultimo_erro = e,
         }
     }
-    std::fs::write(&path, render(store))
-        .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))
+    Err(ultimo_erro)
 }
 
 fn escape(s: &str) -> String {
@@ -122,6 +198,7 @@ pub fn parse(text: &str) -> Result<Store, String> {
     loop {
         skip(&mut i);
         if i < chars.len() && chars[i] == '}' {
+            i += 1;
             break;
         }
         let key = read_string(&mut i)?;
@@ -136,7 +213,16 @@ pub fn parse(text: &str) -> Result<Store, String> {
         skip(&mut i);
         if i < chars.len() && chars[i] == ',' {
             i += 1;
+        } else if i < chars.len() && chars[i] == '}' {
+            i += 1;
+            break;
+        } else {
+            return Err("esperava , ou }".into());
         }
+    }
+    skip(&mut i);
+    if i != chars.len() {
+        return Err("conteúdo depois do objeto".into());
     }
     Ok(store)
 }
@@ -158,5 +244,27 @@ mod tests {
     #[test]
     fn objeto_vazio() {
         assert!(parse("{}\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn parser_recusa_lixo_e_truncado() {
+        assert!(parse("{\"a\": \"1\"} lixo").is_err());
+        assert!(parse("{\"a\": \"1\"").is_err());
+        assert!(parse("{\"a\": \"1\" \"b\": \"2\"}").is_err());
+        assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn gravacao_atomica_substitui_sem_residuo() {
+        let dir = std::env::temp_dir().join("banana-teste-atomico");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("banana-backup.json");
+        gravar_atomico(&path, "{\"a\": \"1\"}\n").unwrap();
+        gravar_atomico(&path, "{\"a\": \"2\"}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\": \"2\"}\n");
+        let residuos = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(residuos, 1, "temporário não pode sobrar");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

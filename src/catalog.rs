@@ -68,6 +68,8 @@ pub enum PastaLimpeza {
     CacheWindowsUpdate,
     CacheLinux,
     MiniaturasLinux,
+    LixeiraLinux,
+    ShaderLinux,
 }
 
 pub enum Acao {
@@ -80,6 +82,35 @@ pub enum Acao {
     Limpeza(PastaLimpeza),
     /// gsettings: schema, chave, valor ao aplicar, valor ao desfazer.
     GSettings(&'static str, &'static str, &'static str, &'static str),
+    /// Várias chaves gsettings de uma vez: (schema, chave, valor).
+    /// O backup guarda o valor anterior de cada uma; desfazer restaura
+    /// cada uma ao original, não a um padrão presumido.
+    GSettingsVarios(&'static [(&'static str, &'static str, &'static str)]),
+    /// Configuração do KDE via kwriteconfig6/5:
+    /// arquivo, grupo, chave, valor. Backup guarda o anterior.
+    KConfig(&'static str, &'static str, &'static str, &'static str),
+    /// Mascarar serviço do usuário (systemctl --user mask), tentando as
+    /// unidades candidatas na ordem (o nome muda entre versões).
+    /// Backup guarda se estava ativado/rodando; desfazer restaura isso.
+    ServicoUsuarioMascarar(&'static [&'static str]),
+    /// Perfil de energia do power-profiles-daemon
+    /// (performance / balanced / power-saver), com o perfil anterior
+    /// guardado no backup para o desfazer.
+    PerfilEnergia(&'static str),
+    /// Arquivo de configuração do usuário, caminho relativo à home e
+    /// conteúdo exato. Backup guarda o conteúdo anterior (ou a ausência).
+    ArquivoUsuario(&'static str, &'static str),
+    /// Parâmetros do kernel via drop-in em /etc/sysctl.d, aplicado na
+    /// hora com sysctl -w (pede senha pelo pkexec, uma vez).
+    /// Nome do drop-in e pares (chave, valor). Backup guarda os valores
+    /// de execução anteriores e o conteúdo anterior do arquivo.
+    Sysctl(&'static str, &'static [(&'static str, &'static str)]),
+    /// Limpeza de cache/órfãos pelo gerenciador da distro detectada
+    /// (apt/dnf/pacman/zypper via pkexec). Ação única, sem desfazer.
+    LimpezaPacotesLinux,
+    /// Atualizar o sistema pelo gerenciador da distro detectada
+    /// (via pkexec). Ação única, sem desfazer.
+    AtualizarSistemaLinux,
     /// Pausa o Windows Update por prazo (valores de pausa suportados em
     /// HKLM\...\WindowsUpdate\UX\Settings). Desfazer retoma na hora.
     PausarUpdate,
@@ -104,7 +135,8 @@ pub enum Acao {
 impl Acao {
     pub fn tem_desfazer(&self) -> bool {
         match self {
-            Acao::Limpeza(_) | Acao::OtimizarDisco => false,
+            Acao::Limpeza(_) | Acao::OtimizarDisco
+            | Acao::LimpezaPacotesLinux | Acao::AtualizarSistemaLinux => false,
             Acao::Comando { desfazer, .. } => !desfazer.is_empty(),
             _ => true,
         }
@@ -317,11 +349,11 @@ macro_rules! item {
     };
 }
 macro_rules! item_linux {
-    ($id:expr, $nome:expr, $cat:expr, $risco:expr,
+    ($id:expr, $nome:expr, $cat:expr, $risco:expr, $admin:expr, $reiniciar:expr,
      $desc:expr, $ganho:expr, $aviso:expr, $acao:expr) => {
         Item {
             id: $id, nome: $nome, categoria: $cat, risco: $risco,
-            sistema: Sistema::Linux, admin: false, reiniciar: false,
+            sistema: Sistema::Linux, admin: $admin, reiniciar: $reiniciar,
             descricao: $desc, ganho: $ganho, aviso: $aviso, acao: $acao,
         }
     };
@@ -710,52 +742,208 @@ pub static CATALOGO: &[Item] = &[
             desfazer: &[], rotulo: "netsh winsock reset + netsh int ip reset",
         }),
     // ================= Linux =================
-    item_linux!("linux-sem-animacoes", "Desligar animações do GNOME", "Linux", Seguro,
-        "Desliga as animações da interface do GNOME. Em hardware antigo a sensação de resposta melhora na hora.",
-        "interface mais seca e rápida", "Só GNOME. Desfazer religa.",
-        Acao::GSettings("org.gnome.desktop.interface", "enable-animations", "false", "true")),
-    item_linux!("linux-mouse-flat", "Mouse sem aceleração (perfil flat)", "Linux", Seguro,
-        "Coloca o perfil de aceleração do mouse em 'flat': mira 1:1, igual ao item do Windows.",
-        "mira consistente", "Só GNOME. Desfazer volta ao padrão.",
-        Acao::GSettings("org.gnome.desktop.peripherals.mouse", "accel-profile", "flat", "default")),
-    item_linux!("linux-modo-escuro", "Modo escuro do GNOME", "Linux", Seguro,
-        "Coloca a interface e os apps compatíveis no tema escuro.",
-        "menos brilho à noite", "Só GNOME. Desfazer volta ao claro.",
-        Acao::GSettings("org.gnome.desktop.interface", "color-scheme", "prefer-dark", "default")),
-    item_linux!("linux-sem-busca-externa", "Busca do GNOME sem provedores externos", "Linux", Seguro,
+    // Aba Linux de verdade: mesmas categorias da aba Windows, mas só
+    // ajuste que existe no Linux (GNOME/KDE, systemd, Flatpak, distro).
+    // Item de ambiente específico diz isso no aviso e falha com mensagem
+    // clara se a ferramenta não existir — nunca finge que aplicou.
+    // ---------- Privacidade ----------
+    item_linux!("linux-sem-busca-externa", "Busca do GNOME sem provedores externos", "Privacidade", Seguro, false, false,
         "A busca de atividades para de consultar provedores externos; procura só no seu sistema.",
         "busca local e privada", "Só GNOME.",
         Acao::GSettings("org.gnome.desktop.search-providers", "disable-external", "true", "false")),
-    item_linux!("linux-limpeza-cache", "Limpar cache do usuário (~/.cache)", "Linux", Seguro,
-        "Apaga o conteúdo de ~/.cache: miniaturas e caches que os programas recriam sozinhos. Prévia obrigatória com tamanho.",
-        "espaço em disco", "Sem desfazer. Programa pode abrir um pouco mais devagar uma vez.",
-        Acao::Limpeza(PastaLimpeza::CacheLinux)),
-    item_linux!("linux-limpeza-miniaturas", "Limpar miniaturas (~/.cache/thumbnails)", "Linux", Seguro,
-        "Apaga só o cache de miniaturas do gerenciador de arquivos.",
-        "espaço e miniatura refeita", "Sem desfazer.",
-        Acao::Limpeza(PastaLimpeza::MiniaturasLinux)),
-    item_linux!("linux-journal", "Enxugar logs do sistema (journal, 7 dias)", "Linux", Moderado,
-        "Mantém só os últimos 7 dias de log do systemd-journal. Em instalação antiga isso libera bastante espaço.",
-        "espaço em disco", "Moderado: log antigo some para sempre.",
-        Acao::Comando {
-            aplicar: &[&["journalctl", "--vacuum-time=7d"]],
-            desfazer: &[], rotulo: "journalctl --vacuum-time=7d",
-        }),
-    item_linux!("linux-flatpak-limpeza", "Remover runtimes Flatpak sem uso", "Linux", Moderado,
-        "Remove runtimes e extensões Flatpak que nenhum app usa mais.",
-        "espaço em disco", "Moderado: se voltar a instalar o app, baixa de novo.",
-        Acao::Comando {
-            aplicar: &[&["flatpak", "uninstall", "--unused", "-y"]],
-            desfazer: &[], rotulo: "flatpak uninstall --unused",
-        }),
-
-    item_linux!("linux-fstrim", "TRIM semanal do SSD (fstrim.timer)", "Linux", Seguro,
+    item_linux!("linux-sem-recentes", "Não registrar arquivos e apps recentes", "Privacidade", Seguro, false, false,
+        "O GNOME para de guardar a lista de arquivos recentes e de uso de aplicativos. A aba Recentes do Arquivos fica vazia.",
+        "menos rastro do seu uso", "Só GNOME. Você perde o atalho dos recentes.",
+        Acao::GSettingsVarios(&[
+            ("org.gnome.desktop.privacy", "remember-recent-files", "false"),
+            ("org.gnome.desktop.privacy", "remember-app-usage", "false"),
+        ])),
+    item_linux!("linux-localizacao-off", "Desligar localização do sistema (GNOME)", "Privacidade", Moderado, false, false,
+        "Nenhum aplicativo acessa a localização pelo serviço do GNOME.",
+        "privacidade", "Moderado: quebra fuso horário automático, clima e 'encontrar meu dispositivo'. Só GNOME.",
+        Acao::GSettings("org.gnome.system.location", "enabled", "false", "true")),
+    item_linux!("linux-notificacoes-bloqueio", "Notificações escondidas na tela de bloqueio", "Privacidade", Seguro, false, false,
+        "Mensagem e aviso não aparecem na tela de bloqueio; só depois de desbloquear.",
+        "ninguém lê suas mensagens por cima do ombro", "Só GNOME.",
+        Acao::GSettings("org.gnome.desktop.notifications", "show-in-lock-screen", "false", "true")),
+    item_linux!("linux-sem-colar-meio", "Desligar colar com o botão do meio do mouse", "Privacidade", Seguro, false, false,
+        "O clique do meio não cola mais o texto selecionado sem querer — fonte clássica de colar senha/comando no lugar errado.",
+        "menos colagem acidental", "Só GNOME/GTK. Quem usa o colar do meio de propósito perde o recurso.",
+        Acao::GSettings("org.gnome.desktop.interface", "gtk-enable-primary-paste", "false", "true")),
+    item_linux!("linux-lixeira-automatica", "Lixeira e temporários se limpando sozinhos (30 dias)", "Privacidade", Seguro, false, false,
+        "Liga a limpeza automática do GNOME: item na Lixeira e arquivo temporário com mais de 30 dias somem sozinhos, sem você lembrar.",
+        "disco não enche de lixo esquecido", "Só GNOME. O que passar de 30 dias na Lixeira some de vez.",
+        Acao::GSettingsVarios(&[
+            ("org.gnome.desktop.privacy", "remove-old-trash-files", "true"),
+            ("org.gnome.desktop.privacy", "remove-old-temp-files", "true"),
+            ("org.gnome.desktop.privacy", "old-files-age", "30"),
+        ])),
+    // ---------- Jogos e desempenho ----------
+    item_linux!("linux-sem-animacoes", "Desligar animações do GNOME", "Jogos e desempenho", Seguro, false, false,
+        "Desliga as animações da interface do GNOME. Em hardware antigo a sensação de resposta melhora na hora.",
+        "interface mais seca e rápida", "Só GNOME. Desfazer religa.",
+        Acao::GSettings("org.gnome.desktop.interface", "enable-animations", "false", "true")),
+    item_linux!("linux-kde-sem-animacoes", "Desligar animações do KDE Plasma", "Jogos e desempenho", Seguro, false, true,
+        "Zera o fator de duração das animações do KDE (AnimationDurationFactor). A interface responde na hora, sem transição.",
+        "interface mais seca e rápida", "Só KDE Plasma. Pode precisar sair e entrar na conta para valer em tudo.",
+        Acao::KConfig("kdeglobals", "KDE", "AnimationDurationFactor", "0")),
+    item_linux!("linux-mouse-flat", "Mouse sem aceleração (perfil flat)", "Jogos e desempenho", Seguro, false, false,
+        "Coloca o perfil de aceleração do mouse em 'flat': mira 1:1, igual ao item do Windows.",
+        "mira consistente", "Só GNOME. Desfazer volta ao padrão.",
+        Acao::GSettings("org.gnome.desktop.peripherals.mouse", "accel-profile", "flat", "default")),
+    item_linux!("linux-perfil-desempenho", "Perfil de energia Desempenho", "Jogos e desempenho", Seguro, false, false,
+        "Troca o perfil de energia para Desempenho pelo power-profiles-daemon, o caminho oficial das distros modernas. A CPU reage mais rápido a picos; não é FPS mágico.",
+        "resposta mais rápida da CPU em picos", "Consome mais energia e esquenta um pouco mais parado. Precisa do power-profiles-daemon instalado. Desfazer volta ao perfil anterior.",
+        Acao::PerfilEnergia("performance")),
+    item_linux!("linux-tracker-off", "Desligar indexação de arquivos do GNOME (Tracker)", "Jogos e desempenho", Moderado, false, false,
+        "Mascara o serviço do Tracker, que varre seus arquivos para a busca do GNOME. Em disco lento/pasta grande ele causa pico de CPU e disco do nada.",
+        "menos pico de disco/CPU indexando", "Moderado: a busca do GNOME/Arquivos fica mais lenta e sem conteúdo dentro de arquivo. Só GNOME. Desfazer restaura o serviço como estava.",
+        Acao::ServicoUsuarioMascarar(&["tracker-miner-fs-3.service", "tracker-miner-fs.service", "tracker-extract-3.service"])),
+    item_linux!("linux-baloo-off", "Desligar indexação de arquivos do KDE (Baloo)", "Jogos e desempenho", Moderado, false, true,
+        "Desliga o Baloo, o indexador do KDE que varre seus arquivos para a busca. Em instalação nova ele pode moer o disco por horas.",
+        "menos pico de disco/CPU indexando", "Moderado: a busca do Dolphin/KRunner fica sem conteúdo dentro de arquivo. Só KDE Plasma. Pode precisar relogar.",
+        Acao::KConfig("baloofilerc", "Basic Settings", "Indexing-Enabled", "false")),
+    item_linux!("linux-swappiness", "Usar swap só quando precisar (vm.swappiness=10)", "Jogos e desempenho", Moderado, true, false,
+        "Com bastante RAM, o kernel padrão (60) joga programa parado para o swap cedo demais e a volta fica lenta. 10 faz ele preferir manter na RAM. Grava drop-in em /etc/sysctl.d e aplica na hora.",
+        "menos travada ao voltar para programa parado, em PC com RAM de sobra", "Moderado: em PC com pouca RAM isso pode piorar (pressão de memória). Não é milagre e swappiness=0 é mito perigoso. Pede senha de administrador (pkexec).",
+        Acao::Sysctl("swappiness", &[("vm.swappiness", "10")])),
+    item_linux!("linux-pipewire-latencia", "PipeWire com latência menor (quantum 256)", "Jogos e desempenho", Moderado, false, true,
+        "Configura o PipeWire para blocos de áudio menores (256), reduzindo o atraso do som em jogo e gravação. Arquivo próprio em ~/.config/pipewire, removível no desfazer.",
+        "menos atraso de áudio", "Moderado: em CPU fraca pode causar estalo/corte no som. Precisa reiniciar o PipeWire ou relogar. Se estalar, desfaça.",
+        Acao::ArquivoUsuario(".config/pipewire/pipewire.conf.d/99-bananaoptimizer-latencia.conf",
+            "# BananaOptimizer: latência menor do PipeWire (desfazer remove este arquivo)\ncontext.properties = {\n    default.clock.quantum = 256\n    default.clock.min-quantum = 256\n}\n")),
+    // ---------- Sistema e interface ----------
+    item_linux!("linux-modo-escuro", "Modo escuro do GNOME", "Sistema e interface", Seguro, false, false,
+        "Coloca a interface e os apps compatíveis no tema escuro.",
+        "menos brilho à noite", "Só GNOME. Desfazer volta ao claro.",
+        Acao::GSettings("org.gnome.desktop.interface", "color-scheme", "prefer-dark", "default")),
+    item_linux!("linux-bateria-porcentagem", "Mostrar porcentagem da bateria", "Sistema e interface", Seguro, false, false,
+        "A barra superior passa a mostrar o número da bateria, não só o ícone.",
+        "saber a bateria de verdade", "Só GNOME, faz sentido em notebook.",
+        Acao::GSettings("org.gnome.desktop.interface", "show-battery-percentage", "true", "false")),
+    item_linux!("linux-sem-hot-corner", "Desligar canto quente do GNOME", "Sistema e interface", Seguro, false, false,
+        "Encostar o mouse no canto superior esquerdo não abre mais a visão de atividades sem querer.",
+        "sem abrir atividades por acidente", "Só GNOME.",
+        Acao::GSettings("org.gnome.desktop.interface", "enable-hot-corners", "false", "true")),
+    item_linux!("linux-janela-centro", "Janela nova abre no centro da tela", "Sistema e interface", Seguro, false, false,
+        "Programa novo abre centralizado em vez de colado no canto.",
+        "previsibilidade ao abrir programa", "Só GNOME.",
+        Acao::GSettings("org.gnome.mutter", "center-new-windows", "true", "false")),
+    item_linux!("linux-sem-som-eventos", "Desligar sons de evento do sistema", "Sistema e interface", Seguro, false, false,
+        "Para os bipinhos de aviso, erro e clique do GNOME. O som dos programas continua normal.",
+        "foco, sem bip do sistema", "Só GNOME.",
+        Acao::GSettings("org.gnome.desktop.sound", "event-sounds", "false", "true")),
+    item_linux!("linux-touchpad-toque", "Touchpad: toque para clicar", "Sistema e interface", Seguro, false, false,
+        "Um toque no touchpad vira clique, sem precisar apertar o botão físico.",
+        "usar notebook sem apertar o touchpad", "Só GNOME. Se você clica sem querer ao digitar, desfaça.",
+        Acao::GSettings("org.gnome.desktop.peripherals.touchpad", "tap-to-click", "true", "false")),
+    item_linux!("linux-firefox-wayland", "Firefox nativo no Wayland", "Sistema e interface", Seguro, false, true,
+        "Grava MOZ_ENABLE_WAYLAND=1 na sessão: o Firefox roda nativo no Wayland em vez de emulado via XWayland, com rolagem e escala melhores em tela HiDPI.",
+        "Firefox mais fluido e nítido no Wayland", "Só faz sentido em sessão Wayland. Precisa sair e entrar na conta. Desfazer remove o arquivo.",
+        Acao::ArquivoUsuario(".config/environment.d/90-bananaoptimizer-firefox.conf",
+            "# BananaOptimizer: Firefox nativo no Wayland (desfazer remove este arquivo)\nMOZ_ENABLE_WAYLAND=1\n")),
+    item_linux!("linux-electron-wayland", "Apps Electron nativos no Wayland", "Sistema e interface", Seguro, false, true,
+        "Grava ELECTRON_OZONE_PLATFORM_HINT=auto na sessão: VS Code, Discord e outros Electron recentes escolhem Wayland nativo sozinhos em vez de XWayland borrado.",
+        "app Electron nítido e fluido no Wayland", "Só faz sentido em sessão Wayland e app Electron recente. Precisa sair e entrar na conta. Desfazer remove o arquivo.",
+        Acao::ArquivoUsuario(".config/environment.d/91-bananaoptimizer-electron.conf",
+            "# BananaOptimizer: Electron nativo no Wayland (desfazer remove este arquivo)\nELECTRON_OZONE_PLATFORM_HINT=auto\n")),
+    item_linux!("linux-inotify", "Mais arquivos vigiados para programar (inotify)", "Sistema e interface", Seguro, true, false,
+        "Sobe fs.inotify.max_user_watches para 524288. Sem isso, VS Code e afins reclamam 'ENOSPC: System limit for number of file watchers reached' em projeto grande e param de detectar mudança.",
+        "editor detecta mudança em projeto grande sem erro", "Pede senha de administrador (pkexec). Grava drop-in em /etc/sysctl.d; desfazer remove e volta ao valor anterior.",
+        Acao::Sysctl("inotify", &[("fs.inotify.max_user_watches", "524288")])),
+    // ---------- Energia ----------
+    item_linux!("linux-fstrim", "TRIM semanal do SSD (fstrim.timer)", "Energia", Seguro, true, false,
         "Ativa a manutenção semanal do SSD pelo caminho oficial do systemd. Mantém o SSD saudável e consistente.",
-        "longevidade do SSD", "Pode pedir senha de administrador ao aplicar.",
+        "longevidade do SSD", "Pede senha de administrador ao aplicar (systemctl). SSD nunca é desfragmentado aqui.",
         Acao::Comando {
             aplicar: &[&["systemctl", "enable", "--now", "fstrim.timer"]],
             desfazer: &[&["systemctl", "disable", "--now", "fstrim.timer"]],
             rotulo: "systemctl enable --now fstrim.timer",
+        }),
+    item_linux!("linux-perfil-economia", "Perfil de energia Economia", "Energia", Seguro, false, false,
+        "Troca o perfil de energia para Economia pelo power-profiles-daemon, o caminho oficial das distros modernas.",
+        "menos consumo fora da tomada", "Não promete horas a mais de bateria e o PC fica um pouco menos responsivo. Precisa do power-profiles-daemon instalado. Desfazer volta ao perfil anterior.",
+        Acao::PerfilEnergia("power-saver")),
+    // ---------- Rede ----------
+    item_linux!("linux-bbr", "Controle de congestionamento BBR + fila fq", "Rede", Moderado, true, false,
+        "Troca o algoritmo de congestionamento TCP para BBR com fila fq, o par recomendado pelo Google para link com perda/variação. Grava drop-in em /etc/sysctl.d e aplica na hora.",
+        "download/upload mais estável em link ruim", "Moderado: em link bom pode não mudar nada e o módulo tcp_bbr precisa existir no kernel — se não existir, o item falha dizendo isso. Pede senha de administrador (pkexec).",
+        Acao::Sysctl("bbr", &[("net.core.default_qdisc", "fq"), ("net.ipv4.tcp_congestion_control", "bbr")])),
+    item_linux!("linux-dns-flush", "Limpar cache de DNS (systemd-resolved)", "Rede", Seguro, false, false,
+        "Esquece os endereços guardados e resolve tudo de novo. Ajuda quando um site 'não abre' só no seu PC após troca de rede/roteador.",
+        "corrige site que não resolve", "Ação única, sem desfazer (o cache se refaz sozinho). Precisa do systemd-resolved.",
+        Acao::Comando {
+            aplicar: &[&["resolvectl", "flush-caches"]],
+            desfazer: &[], rotulo: "resolvectl flush-caches",
+        }),
+    // ---------- Limpeza e espaço ----------
+    item_linux!("linux-limpeza-cache", "Limpar cache do usuário (~/.cache)", "Limpeza e espaço", Seguro, false, false,
+        "Apaga o conteúdo de ~/.cache: miniaturas e caches que os programas recriam sozinhos. Prévia obrigatória com tamanho.",
+        "espaço em disco", "Sem desfazer. Programa pode abrir um pouco mais devagar uma vez.",
+        Acao::Limpeza(PastaLimpeza::CacheLinux)),
+    item_linux!("linux-limpeza-miniaturas", "Limpar miniaturas (~/.cache/thumbnails)", "Limpeza e espaço", Seguro, false, false,
+        "Apaga só o cache de miniaturas do gerenciador de arquivos.",
+        "espaço e miniatura refeita", "Sem desfazer.",
+        Acao::Limpeza(PastaLimpeza::MiniaturasLinux)),
+    item_linux!("linux-limpeza-shader", "Limpar cache de shaders (Mesa/GPU)", "Limpeza e espaço", Seguro, false, false,
+        "Apaga o cache de shaders compilados do Mesa. Útil após trocar driver de vídeo quando jogo começa a travar; o jogo recompila na próxima abertura.",
+        "corrige stutter pós-driver", "Sem desfazer. Primeira abertura do jogo pode demorar mais.",
+        Acao::Limpeza(PastaLimpeza::ShaderLinux)),
+    item_linux!("linux-limpeza-lixeira", "Esvaziar a Lixeira", "Limpeza e espaço", Moderado, false, false,
+        "Apaga de vez tudo que está na Lixeira do usuário (~/.local/share/Trash), com prévia de tamanho.",
+        "espaço imediato", "Moderado: sem desfazer. Confira a Lixeira antes.",
+        Acao::Limpeza(PastaLimpeza::LixeiraLinux)),
+    item_linux!("linux-journal", "Enxugar logs do sistema (journal, 7 dias)", "Limpeza e espaço", Moderado, true, false,
+        "Mantém só os últimos 7 dias de log do systemd-journal. Em instalação antiga isso libera bastante espaço.",
+        "espaço em disco", "Moderado: log antigo some para sempre. Pode pedir senha de administrador.",
+        Acao::Comando {
+            aplicar: &[&["journalctl", "--vacuum-time=7d"]],
+            desfazer: &[], rotulo: "journalctl --vacuum-time=7d",
+        }),
+    item_linux!("linux-journal-usuario", "Enxugar logs do usuário (journal, 7 dias)", "Limpeza e espaço", Moderado, false, false,
+        "Mantém só os últimos 7 dias de log da sua sessão de usuário, sem precisar de administrador.",
+        "espaço em disco", "Moderado: log antigo some para sempre.",
+        Acao::Comando {
+            aplicar: &[&["journalctl", "--user", "--vacuum-time=7d"]],
+            desfazer: &[], rotulo: "journalctl --user --vacuum-time=7d",
+        }),
+    item_linux!("linux-flatpak-limpeza", "Remover runtimes Flatpak sem uso", "Limpeza e espaço", Moderado, false, false,
+        "Remove runtimes e extensões Flatpak que nenhum app usa mais.",
+        "espaço em disco", "Moderado: se voltar a instalar o app, baixa de novo. Precisa do Flatpak instalado.",
+        Acao::Comando {
+            aplicar: &[&["flatpak", "uninstall", "--unused", "-y"]],
+            desfazer: &[], rotulo: "flatpak uninstall --unused",
+        }),
+    item_linux!("linux-pacotes-limpeza", "Limpar cache e órfãos do gerenciador da distro", "Limpeza e espaço", Moderado, true, false,
+        "Pelo gerenciador da sua distro: apt autoremove+autoclean, dnf autoremove+clean, pacman -Sc (só cache) ou zypper clean. O comando exato da sua distro aparece na simulação.",
+        "espaço em disco", "Moderado: pacote removido como órfão volta só reinstalando. Pede senha de administrador (pkexec). Sem desfazer.",
+        Acao::LimpezaPacotesLinux),
+    // ---------- Atualizações ----------
+    item_linux!("linux-atualizar-sistema", "Atualizar o sistema pela distro", "Atualizações", Moderado, true, false,
+        "Atualiza tudo pelo gerenciador oficial da sua distro (apt upgrade, dnf upgrade, pacman -Syu ou zypper update), com a saída ao vivo no terminal. O comando exato aparece na simulação.",
+        "correção de segurança e programa em dia, pelo caminho oficial", "Moderado: pode demorar e pedir reiniciar depois. Pede senha de administrador (pkexec). Sem desfazer — atualização não se desfaz por aqui.",
+        Acao::AtualizarSistemaLinux),
+    item_linux!("linux-atualizar-flatpak", "Atualizar aplicativos Flatpak", "Atualizações", Moderado, false, false,
+        "Atualiza todos os apps e runtimes Flatpak de uma vez, com a saída ao vivo no terminal.",
+        "app Flatpak em dia", "Moderado: pode baixar bastante. Precisa do Flatpak instalado. Sem desfazer.",
+        Acao::Comando {
+            aplicar: &[&["flatpak", "update", "-y"]],
+            desfazer: &[], rotulo: "flatpak update -y",
+        }),
+    // ---------- Correções ----------
+    item_linux!("linux-corrigir-fontes", "Reconstruir cache de fontes (fc-cache)", "Correções", Seguro, false, false,
+        "Reconstrói o cache de fontes do fontconfig. Corrige fonte instalada que não aparece e texto com fonte trocada após instalar/remover fonte.",
+        "fonte volta a aparecer certa", "Ação única, sem desfazer (é só cache). Pode demorar alguns segundos.",
+        Acao::Comando {
+            aplicar: &[&["fc-cache", "-f"]],
+            desfazer: &[], rotulo: "fc-cache -f",
+        }),
+    item_linux!("linux-flatpak-reparo", "Reparar instalação Flatpak do usuário", "Correções", Moderado, false, false,
+        "Roda o reparo oficial do Flatpak na instalação do usuário: confere objetos, remove referência quebrada e corrige o que dá para corrigir.",
+        "Flatpak volta a instalar/atualizar", "Moderado: pode demorar e baixar de novo o que estiver quebrado. Precisa do Flatpak instalado. Sem desfazer.",
+        Acao::Comando {
+            aplicar: &[&["flatpak", "repair", "--user"]],
+            desfazer: &[], rotulo: "flatpak repair --user",
         }),
 ];
 
@@ -779,12 +967,13 @@ pub struct Preset {
 pub static PRESETS: &[Preset] = &[
     Preset {
         id: "essencial", nome: "Essencial",
-        promessa: "Menos anúncio, menos ruído e barra limpa, sem mudar como você usa o PC.",
+        promessa: "Menos ruído, menos rastro e sistema limpo, sem mudar como você usa o PC.",
         para_quem: "Para qualquer PC Windows ou Linux, logo depois de instalar.",
         nucleo: &["sem-sugestoes", "sem-copilot", "sem-destaques-busca", "sem-widgets",
             "sem-notif-sync", "sem-feedback", "privacidade-basica", "mostrar-extensoes",
             "area-transferencia", "sem-apps-promovidos", "edge-sem-segundo-plano",
-            "linux-fstrim", "linux-sem-busca-externa"],
+            "linux-fstrim", "linux-sem-busca-externa", "linux-lixeira-automatica",
+            "linux-sem-recentes"],
         extras: &[],
     },
     Preset {
@@ -796,7 +985,8 @@ pub static PRESETS: &[Preset] = &[
             "sem-apps-promovidos", "busca-sem-web", "sem-game-dvr", "game-mode",
             "mostrar-extensoes", "linux-sem-animacoes", "linux-fstrim"],
         extras: &["apps-segundo-plano", "servico-sysmain", "servico-busca",
-            "servicos-xbox-fax-mapas", "hibernacao-off"],
+            "servicos-xbox-fax-mapas", "hibernacao-off", "linux-tracker-off",
+            "linux-baloo-off", "linux-swappiness"],
     },
     Preset {
         id: "gamer", nome: "Gamer",
@@ -805,8 +995,10 @@ pub static PRESETS: &[Preset] = &[
         nucleo: &["game-mode", "sem-game-dvr", "mouse-sem-aceleracao", "plano-alto-desempenho",
             "sem-teclas-adesivas", "menus-rapidos", "sem-atraso-inicializacao",
             "finalizar-tarefa-barra", "sem-sugestoes", "sem-copilot", "sem-widgets",
-            "edge-sem-segundo-plano", "linux-mouse-flat", "linux-sem-animacoes"],
-        extras: &["tela-cheia-classica", "hags", "power-throttling-off", "apps-segundo-plano"],
+            "edge-sem-segundo-plano", "linux-mouse-flat", "linux-sem-animacoes",
+            "linux-perfil-desempenho"],
+        extras: &["tela-cheia-classica", "hags", "power-throttling-off", "apps-segundo-plano",
+            "linux-bbr", "linux-pipewire-latencia"],
     },
     Preset {
         id: "trabalho", nome: "Trabalho",
@@ -816,8 +1008,9 @@ pub static PRESETS: &[Preset] = &[
         nucleo: &["sem-sugestoes", "sem-destaques-busca", "sem-widgets", "sem-notif-sync",
             "busca-sem-web", "area-transferencia", "explorer-este-pc", "finalizar-tarefa-barra",
             "mostrar-extensoes", "numlock", "caminhos-longos", "privacidade-basica",
-            "edge-sem-segundo-plano", "linux-sem-busca-externa", "linux-fstrim"],
-        extras: &["menu-classico"],
+            "edge-sem-segundo-plano", "linux-sem-busca-externa", "linux-fstrim",
+            "linux-inotify", "linux-sem-som-eventos"],
+        extras: &["menu-classico", "linux-tracker-off"],
     },
     Preset {
         id: "notebook", nome: "Notebook",
@@ -826,20 +1019,23 @@ pub static PRESETS: &[Preset] = &[
         nucleo: &["sem-sugestoes", "sem-copilot", "sem-widgets", "sem-destaques-busca",
             "sem-notif-sync", "sem-feedback", "edge-sem-segundo-plano", "sem-apps-promovidos",
             "sem-transparencia", "sem-game-dvr", "sem-p2p-update", "privacidade-basica",
-            "mostrar-extensoes", "area-transferencia", "linux-sem-animacoes", "linux-fstrim"],
+            "mostrar-extensoes", "area-transferencia", "linux-sem-animacoes", "linux-fstrim",
+            "linux-perfil-economia", "linux-bateria-porcentagem"],
         // efeitos-visuais ficou fora: é Seguro (não pode ser extra) e
         // conflita com sem-transparencia do núcleo.
         extras: &["apps-segundo-plano"],
     },
     Preset {
         id: "privacidade", nome: "Privacidade máxima",
-        promessa: "O mínimo de coleta que o Windows permite, sem prometer anonimato.",
+        promessa: "O mínimo de coleta que o sistema permite, sem prometer anonimato.",
         para_quem: "Para quem quer reduzir rastreio ao máximo suportado.",
         nucleo: &["privacidade-basica", "telemetria-minima", "historico-atividade",
             "digitacao-privacidade", "idioma-sites", "sem-feedback", "sem-sugestoes",
             "sem-apps-promovidos", "sem-copilot", "sem-recall", "sem-destaques-busca",
-            "busca-sem-web", "sem-recentes", "sem-p2p-update", "linux-sem-busca-externa"],
-        extras: &["servico-telemetria", "tarefas-telemetria", "sem-llmnr", "sem-localizacao"],
+            "busca-sem-web", "sem-recentes", "sem-p2p-update", "linux-sem-busca-externa",
+            "linux-sem-recentes", "linux-notificacoes-bloqueio", "linux-sem-colar-meio"],
+        extras: &["servico-telemetria", "tarefas-telemetria", "sem-llmnr", "sem-localizacao",
+            "linux-localizacao-off"],
     },
 ];
 
@@ -881,12 +1077,22 @@ pub static INSTALADORES: &[Instalador] = &[
         serve: "Mensagens no PC sincronizadas com o celular.", fonte: "https://telegram.org/", pos_formatacao: false },
     Instalador { id: "Zoom.Zoom", nome: "Zoom", grupo: "Comunicação",
         serve: "Reunião por vídeo.", fonte: "https://zoom.us/", pos_formatacao: false },
+    Instalador { id: "WhatsApp.WhatsApp", nome: "WhatsApp", grupo: "Comunicação",
+        serve: "Mensagens e chamadas no PC.", fonte: "https://www.whatsapp.com/download", pos_formatacao: false },
+    Instalador { id: "Signal.Signal", nome: "Signal", grupo: "Comunicação",
+        serve: "Mensagens privadas com criptografia de ponta a ponta.", fonte: "https://signal.org/download/", pos_formatacao: false },
     Instalador { id: "VideoLAN.VLC", nome: "VLC", grupo: "Mídia",
         serve: "Toca praticamente qualquer vídeo e áudio.", fonte: "https://www.videolan.org/vlc/", pos_formatacao: true },
     Instalador { id: "Spotify.Spotify", nome: "Spotify", grupo: "Mídia",
         serve: "Música por streaming.", fonte: "https://www.spotify.com/", pos_formatacao: false },
     Instalador { id: "OBSProject.OBSStudio", nome: "OBS Studio", grupo: "Mídia",
         serve: "Gravar tela e fazer live.", fonte: "https://obsproject.com/", pos_formatacao: false },
+    Instalador { id: "foobar2000.foobar2000", nome: "foobar2000", grupo: "Mídia",
+        serve: "Player de música leve, rápido e personalizável.", fonte: "https://www.foobar2000.org/", pos_formatacao: false },
+    Instalador { id: "Audacity.Audacity", nome: "Audacity", grupo: "Mídia",
+        serve: "Gravar e editar áudio.", fonte: "https://www.audacityteam.org/", pos_formatacao: false },
+    Instalador { id: "HandBrake.HandBrake", nome: "HandBrake", grupo: "Mídia",
+        serve: "Converter e comprimir vídeos.", fonte: "https://handbrake.fr/", pos_formatacao: false },
     Instalador { id: "TheDocumentFoundation.LibreOffice", nome: "LibreOffice", grupo: "Documentos",
         serve: "Texto, planilha e apresentação livres, compatíveis com Office.", fonte: "https://www.libreoffice.org/", pos_formatacao: true },
     Instalador { id: "SumatraPDF.SumatraPDF", nome: "SumatraPDF", grupo: "Documentos",
@@ -903,10 +1109,208 @@ pub static INSTALADORES: &[Instalador] = &[
         serve: "Utilitários oficiais da Microsoft para o Windows.", fonte: "https://learn.microsoft.com/windows/powertoys/", pos_formatacao: false },
     Instalador { id: "qBittorrent.qBittorrent", nome: "qBittorrent", grupo: "Ferramentas",
         serve: "Cliente de torrent livre, sem propaganda.", fonte: "https://www.qbittorrent.org/", pos_formatacao: false },
+    Instalador { id: "Skillbrains.Lightshot", nome: "Lightshot", grupo: "Ferramentas",
+        serve: "Print de tela rápido, com recorte e anotação.", fonte: "https://app.prntscr.com/", pos_formatacao: true },
+    Instalador { id: "ShareX.ShareX", nome: "ShareX", grupo: "Ferramentas",
+        serve: "Print, gravação de tela, GIF e OCR, livre e completo.", fonte: "https://getsharex.com/", pos_formatacao: false },
+    Instalador { id: "Flow-Launcher.Flow-Launcher", nome: "Flow Launcher", grupo: "Ferramentas",
+        serve: "Busca rápida de programas e arquivos pelo teclado, estilo Spotlight.", fonte: "https://www.flowlauncher.com/", pos_formatacao: true },
+    Instalador { id: "voidtools.Everything", nome: "Everything", grupo: "Ferramentas",
+        serve: "Achar qualquer arquivo pelo nome na hora.", fonte: "https://www.voidtools.com/", pos_formatacao: true },
+    Instalador { id: "AntibodySoftware.WizTree", nome: "WizTree", grupo: "Ferramentas",
+        serve: "Ver o que está ocupando espaço no disco.", fonte: "https://diskanalyzer.com/", pos_formatacao: false },
+    Instalador { id: "File-New-Project.EarTrumpet", nome: "EarTrumpet", grupo: "Ferramentas",
+        serve: "Volume separado por programa, direto na bandeja.", fonte: "https://eartrumpet.app/", pos_formatacao: false },
+    Instalador { id: "LocalSend.LocalSend", nome: "LocalSend", grupo: "Ferramentas",
+        serve: "Enviar arquivos entre PC e celular na mesma rede, sem nuvem.", fonte: "https://localsend.org/", pos_formatacao: false },
+    Instalador { id: "M2Team.NanaZip", nome: "NanaZip", grupo: "Ferramentas",
+        serve: "Compactador moderno no menu do Windows 11, baseado no 7-Zip.", fonte: "https://github.com/M2Team/NanaZip", pos_formatacao: false },
+    Instalador { id: "Rufus.Rufus", nome: "Rufus", grupo: "Ferramentas",
+        serve: "Criar pendrive de instalação do Windows/Linux.", fonte: "https://rufus.ie/", pos_formatacao: false },
+    Instalador { id: "CrystalDewWorld.CrystalDiskInfo", nome: "CrystalDiskInfo", grupo: "Ferramentas",
+        serve: "Saúde e temperatura de SSD/HD.", fonte: "https://crystalmark.info/en/software/crystaldiskinfo/", pos_formatacao: false },
+    Instalador { id: "Klocman.BulkCrapUninstaller", nome: "Bulk Crap Uninstaller", grupo: "Ferramentas",
+        serve: "Desinstalar vários programas de uma vez, limpando sobras.", fonte: "https://www.bcuninstaller.com/", pos_formatacao: false },
+    Instalador { id: "Devolutions.UniGetUI", nome: "UniGetUI", grupo: "Ferramentas",
+        serve: "Interface gráfica para instalar e atualizar programas pelo winget.", fonte: "https://www.marticliment.com/unigetui/", pos_formatacao: false },
+    Instalador { id: "PaddyXu.QuickLook", nome: "QuickLook", grupo: "Ferramentas",
+        serve: "Prévia rápida de arquivo com a barra de espaço, estilo macOS.", fonte: "https://github.com/QL-Win/QuickLook", pos_formatacao: false },
     Instalador { id: "Valve.Steam", nome: "Steam", grupo: "Jogos",
         serve: "Loja e biblioteca de jogos da Valve.", fonte: "https://store.steampowered.com/", pos_formatacao: false },
     Instalador { id: "EpicGames.EpicGamesLauncher", nome: "Epic Games", grupo: "Jogos",
         serve: "Loja e biblioteca de jogos da Epic.", fonte: "https://store.epicgames.com/", pos_formatacao: false },
+    Instalador { id: "GOG.Galaxy", nome: "GOG Galaxy", grupo: "Jogos",
+        serve: "Biblioteca de jogos sem DRM da GOG.", fonte: "https://www.gog.com/galaxy", pos_formatacao: false },
+    Instalador { id: "ElectronicArts.EADesktop", nome: "EA app", grupo: "Jogos",
+        serve: "Loja e biblioteca de jogos da EA.", fonte: "https://www.ea.com/ea-app", pos_formatacao: false },
+    Instalador { id: "Ubisoft.Connect", nome: "Ubisoft Connect", grupo: "Jogos",
+        serve: "Loja e biblioteca de jogos da Ubisoft.", fonte: "https://www.ubisoft.com/ubisoft-connect", pos_formatacao: false },
+    Instalador { id: "Blizzard.BattleNet", nome: "Battle.net", grupo: "Jogos",
+        serve: "Jogos da Blizzard e Activision.", fonte: "https://www.blizzard.com/apps/battle.net/desktop", pos_formatacao: false },
+    Instalador { id: "Mojang.MinecraftLauncher", nome: "Minecraft Launcher", grupo: "Jogos",
+        serve: "Launcher oficial do Minecraft.", fonte: "https://www.minecraft.net/download", pos_formatacao: false },
+    Instalador { id: "PrismLauncher.PrismLauncher", nome: "Prism Launcher", grupo: "Jogos",
+        serve: "Minecraft com instâncias, contas e mods organizados.", fonte: "https://prismlauncher.org/", pos_formatacao: false },
+    Instalador { id: "HeroicGamesLauncher.HeroicGamesLauncher", nome: "Heroic Games Launcher", grupo: "Jogos",
+        serve: "Jogos da Epic e GOG num launcher livre.", fonte: "https://heroicgameslauncher.com/", pos_formatacao: false },
+    Instalador { id: "Playnite.Playnite", nome: "Playnite", grupo: "Jogos",
+        serve: "Todas as bibliotecas de jogos num lugar só.", fonte: "https://playnite.link/", pos_formatacao: false },
+];
+
+/// Instaladores pós-formatação do Linux, aba Linux: app pelo Flatpak
+/// (Flathub, repositório oficial do Flatpak) instalado para o usuário,
+/// sem sudo. Id é o id oficial do app no Flathub e fonte é o site do
+/// programa. Nenhum .deb/.rpm baixado de site duvidoso, nenhum script
+/// curl|sh de terceiro.
+pub struct InstaladorLinux {
+    /// Id oficial do app no Flathub.
+    pub id: &'static str,
+    pub nome: &'static str,
+    pub grupo: &'static str,
+    pub serve: &'static str,
+    pub fonte: &'static str,
+    pub pos_formatacao: bool,
+}
+
+pub static INSTALADORES_LINUX: &[InstaladorLinux] = &[
+    InstaladorLinux { id: "org.mozilla.firefox", nome: "Mozilla Firefox", grupo: "Navegadores",
+        serve: "Navegador livre da Mozilla.", fonte: "https://www.mozilla.org/firefox/", pos_formatacao: true },
+    InstaladorLinux { id: "com.google.Chrome", nome: "Google Chrome", grupo: "Navegadores",
+        serve: "Navegador do Google.", fonte: "https://www.google.com/chrome/", pos_formatacao: false },
+    InstaladorLinux { id: "com.brave.Browser", nome: "Brave", grupo: "Navegadores",
+        serve: "Navegador com bloqueio de rastreio embutido.", fonte: "https://brave.com/", pos_formatacao: false },
+    InstaladorLinux { id: "org.mozilla.Thunderbird", nome: "Thunderbird", grupo: "Comunicação",
+        serve: "E-mail da Mozilla, com calendário.", fonte: "https://www.thunderbird.net/", pos_formatacao: false },
+    InstaladorLinux { id: "com.discordapp.Discord", nome: "Discord", grupo: "Comunicação",
+        serve: "Voz e texto para jogar e conversar.", fonte: "https://discord.com/", pos_formatacao: false },
+    InstaladorLinux { id: "org.telegram.desktop", nome: "Telegram", grupo: "Comunicação",
+        serve: "Mensagens no PC sincronizadas com o celular.", fonte: "https://telegram.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.signal.Signal", nome: "Signal", grupo: "Comunicação",
+        serve: "Mensagens privadas com criptografia de ponta a ponta.", fonte: "https://signal.org/download/", pos_formatacao: false },
+    InstaladorLinux { id: "us.zoom.Zoom", nome: "Zoom", grupo: "Comunicação",
+        serve: "Reunião por vídeo.", fonte: "https://zoom.us/", pos_formatacao: false },
+    InstaladorLinux { id: "org.videolan.VLC", nome: "VLC", grupo: "Mídia",
+        serve: "Toca praticamente qualquer vídeo e áudio.", fonte: "https://www.videolan.org/vlc/", pos_formatacao: true },
+    InstaladorLinux { id: "io.mpv.Mpv", nome: "mpv", grupo: "Mídia",
+        serve: "Player de vídeo leve e rápido, queridinho de quem usa teclado.", fonte: "https://mpv.io/", pos_formatacao: false },
+    InstaladorLinux { id: "com.spotify.Client", nome: "Spotify", grupo: "Mídia",
+        serve: "Música por streaming.", fonte: "https://www.spotify.com/", pos_formatacao: false },
+    InstaladorLinux { id: "com.obsproject.Studio", nome: "OBS Studio", grupo: "Mídia",
+        serve: "Gravar tela e fazer live.", fonte: "https://obsproject.com/", pos_formatacao: false },
+    InstaladorLinux { id: "org.audacityteam.Audacity", nome: "Audacity", grupo: "Mídia",
+        serve: "Gravar e editar áudio.", fonte: "https://www.audacityteam.org/", pos_formatacao: false },
+    InstaladorLinux { id: "fr.handbrake.ghb", nome: "HandBrake", grupo: "Mídia",
+        serve: "Converter e comprimir vídeos.", fonte: "https://handbrake.fr/", pos_formatacao: false },
+    InstaladorLinux { id: "org.gimp.GIMP", nome: "GIMP", grupo: "Criação",
+        serve: "Editor de imagem livre, o Photoshop do Linux.", fonte: "https://www.gimp.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.kde.krita", nome: "Krita", grupo: "Criação",
+        serve: "Desenho e pintura digital.", fonte: "https://krita.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.inkscape.Inkscape", nome: "Inkscape", grupo: "Criação",
+        serve: "Desenho vetorial livre.", fonte: "https://inkscape.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.kde.kdenlive", nome: "Kdenlive", grupo: "Criação",
+        serve: "Editor de vídeo livre e completo.", fonte: "https://kdenlive.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.blender.Blender", nome: "Blender", grupo: "Criação",
+        serve: "Modelagem e animação 3D.", fonte: "https://www.blender.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.libreoffice.LibreOffice", nome: "LibreOffice", grupo: "Documentos",
+        serve: "Texto, planilha e apresentação livres, compatíveis com Office.", fonte: "https://www.libreoffice.org/", pos_formatacao: true },
+    InstaladorLinux { id: "org.kde.okular", nome: "Okular", grupo: "Documentos",
+        serve: "Leitor de PDF e documentos do KDE.", fonte: "https://okular.kde.org/", pos_formatacao: false },
+    InstaladorLinux { id: "com.visualstudio.code", nome: "Visual Studio Code", grupo: "Ferramentas",
+        serve: "Editor de código da Microsoft. No Flatpak ele roda isolado: terminal integrado e SDK do sistema podem pedir ajuste de permissão no Flatseal.", fonte: "https://code.visualstudio.com/", pos_formatacao: false },
+    InstaladorLinux { id: "com.github.tchx84.Flatseal", nome: "Flatseal", grupo: "Ferramentas",
+        serve: "Ver e ajustar a permissão de cada app Flatpak (arquivo, câmera, rede).", fonte: "https://github.com/tchx84/Flatseal", pos_formatacao: true },
+    InstaladorLinux { id: "com.mattjakeman.ExtensionManager", nome: "Extension Manager", grupo: "Ferramentas",
+        serve: "Instalar e gerenciar extensões do GNOME sem navegador.", fonte: "https://github.com/mjakeman/extension-manager", pos_formatacao: false },
+    InstaladorLinux { id: "it.mijorus.gearlever", nome: "Gear Lever", grupo: "Ferramentas",
+        serve: "Organizar AppImage no menu de aplicativos, com atualização.", fonte: "https://github.com/mijorus/gearlever", pos_formatacao: false },
+    InstaladorLinux { id: "io.github.flattool.Warehouse", nome: "Warehouse", grupo: "Ferramentas",
+        serve: "Ver o espaço de cada Flatpak e limpar sobra.", fonte: "https://github.com/flattool/warehouse", pos_formatacao: false },
+    InstaladorLinux { id: "org.gnome.World.PikaBackup", nome: "Pika Backup", grupo: "Ferramentas",
+        serve: "Backup simples dos seus arquivos, com histórico.", fonte: "https://apps.gnome.org/PikaBackup/", pos_formatacao: true },
+    InstaladorLinux { id: "org.localsend.localsend_app", nome: "LocalSend", grupo: "Ferramentas",
+        serve: "Enviar arquivos entre PC e celular na mesma rede, sem nuvem.", fonte: "https://localsend.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.qbittorrent.qBittorrent", nome: "qBittorrent", grupo: "Ferramentas",
+        serve: "Cliente de torrent livre, sem propaganda.", fonte: "https://www.qbittorrent.org/", pos_formatacao: false },
+    InstaladorLinux { id: "org.keepassxc.KeePassXC", nome: "KeePassXC", grupo: "Ferramentas",
+        serve: "Cofre de senhas local, sem nuvem.", fonte: "https://keepassxc.org/", pos_formatacao: false },
+    InstaladorLinux { id: "com.valvesoftware.Steam", nome: "Steam", grupo: "Jogos",
+        serve: "Loja e biblioteca de jogos da Valve, com Proton para jogo de Windows.", fonte: "https://store.steampowered.com/", pos_formatacao: false },
+    InstaladorLinux { id: "com.heroicgameslauncher.hgl", nome: "Heroic Games Launcher", grupo: "Jogos",
+        serve: "Jogos da Epic e GOG no Linux, com Proton/Wine organizado.", fonte: "https://heroicgameslauncher.com/", pos_formatacao: false },
+    InstaladorLinux { id: "net.lutris.Lutris", nome: "Lutris", grupo: "Jogos",
+        serve: "Instalar jogo de fora da Steam com receita pronta (Wine, emulador).", fonte: "https://lutris.net/", pos_formatacao: false },
+    InstaladorLinux { id: "com.usebottles.bottles", nome: "Bottles", grupo: "Jogos",
+        serve: "Rodar programa de Windows em garrafa Wine isolada, sem bagunçar o sistema.", fonte: "https://usebottles.com/", pos_formatacao: false },
+    InstaladorLinux { id: "org.prismlauncher.PrismLauncher", nome: "Prism Launcher", grupo: "Jogos",
+        serve: "Minecraft com instâncias, contas e mods organizados.", fonte: "https://prismlauncher.org/", pos_formatacao: false },
+    InstaladorLinux { id: "net.davidotek.pupgui2", nome: "ProtonUp-Qt", grupo: "Jogos",
+        serve: "Instalar Proton-GE e Wine-GE para Steam/Lutris/Heroic.", fonte: "https://github.com/DavidoTek/ProtonUp-Qt", pos_formatacao: false },
+];
+
+/// Programa que faz sentido pelo gerenciador da distro, não Flatpak:
+/// ferramenta de terminal, camada de jogo e base do sistema. O nome do
+/// pacote muda por família de distro; None = não oferecemos naquela
+/// família em vez de chutar nome. Instala via pkexec, com o comando
+/// exato conferido antes.
+pub struct PacoteDistro {
+    pub id: &'static str,
+    pub nome: &'static str,
+    pub grupo: &'static str,
+    pub serve: &'static str,
+    pub fonte: &'static str,
+    pub pos_formatacao: bool,
+    pub debian: Option<&'static str>,
+    pub fedora: Option<&'static str>,
+    pub arch: Option<&'static str>,
+    pub suse: Option<&'static str>,
+}
+
+pub static PACOTES_DISTRO: &[PacoteDistro] = &[
+    PacoteDistro { id: "git", nome: "Git", grupo: "Pela distro",
+        serve: "Controle de versão para programar.", fonte: "https://git-scm.com/", pos_formatacao: true,
+        debian: Some("git"), fedora: Some("git"), arch: Some("git"), suse: Some("git") },
+    PacoteDistro { id: "curl", nome: "curl", grupo: "Pela distro",
+        serve: "Baixar e testar endereço pelo terminal.", fonte: "https://curl.se/", pos_formatacao: true,
+        debian: Some("curl"), fedora: Some("curl"), arch: Some("curl"), suse: Some("curl") },
+    PacoteDistro { id: "wget", nome: "wget", grupo: "Pela distro",
+        serve: "Baixar arquivo pelo terminal.", fonte: "https://www.gnu.org/software/wget/", pos_formatacao: false,
+        debian: Some("wget"), fedora: Some("wget"), arch: Some("wget"), suse: Some("wget") },
+    PacoteDistro { id: "btop", nome: "btop", grupo: "Pela distro",
+        serve: "Ver CPU, memória, disco e rede no terminal, bonito e claro.", fonte: "https://github.com/aristocratos/btop", pos_formatacao: false,
+        debian: Some("btop"), fedora: Some("btop"), arch: Some("btop"), suse: Some("btop") },
+    PacoteDistro { id: "fastfetch", nome: "fastfetch", grupo: "Pela distro",
+        serve: "Resumo do sistema no terminal (distro, kernel, hardware).", fonte: "https://github.com/fastfetch-cli/fastfetch", pos_formatacao: false,
+        debian: Some("fastfetch"), fedora: Some("fastfetch"), arch: Some("fastfetch"), suse: Some("fastfetch") },
+    PacoteDistro { id: "ffmpeg", nome: "FFmpeg", grupo: "Pela distro",
+        serve: "Converter vídeo e áudio pelo terminal; base de vários programas.", fonte: "https://ffmpeg.org/", pos_formatacao: false,
+        debian: Some("ffmpeg"), fedora: Some("ffmpeg"), arch: Some("ffmpeg"), suse: Some("ffmpeg") },
+    PacoteDistro { id: "mpv-distro", nome: "mpv (pela distro)", grupo: "Pela distro",
+        serve: "Player de vídeo leve integrado ao sistema, sem isolamento Flatpak.", fonte: "https://mpv.io/", pos_formatacao: false,
+        debian: Some("mpv"), fedora: Some("mpv"), arch: Some("mpv"), suse: Some("mpv") },
+    PacoteDistro { id: "mangohud", nome: "MangoHud", grupo: "Pela distro",
+        serve: "Mostrar FPS, temperatura e uso de CPU/GPU dentro do jogo.", fonte: "https://github.com/flightlessmango/MangoHud", pos_formatacao: false,
+        debian: Some("mangohud"), fedora: Some("mangohud"), arch: Some("mangohud"), suse: None },
+    PacoteDistro { id: "gamemode", nome: "GameMode", grupo: "Pela distro",
+        serve: "Ajuste temporário de desempenho enquanto o jogo roda (Feral).", fonte: "https://github.com/FeralInteractive/gamemode", pos_formatacao: false,
+        debian: Some("gamemode"), fedora: Some("gamemode"), arch: Some("gamemode"), suse: None },
+    PacoteDistro { id: "wine", nome: "Wine", grupo: "Pela distro",
+        serve: "Rodar programa de Windows no Linux.", fonte: "https://www.winehq.org/", pos_formatacao: false,
+        debian: Some("wine"), fedora: Some("wine"), arch: Some("wine"), suse: Some("wine") },
+    PacoteDistro { id: "lutris-distro", nome: "Lutris (pela distro)", grupo: "Pela distro",
+        serve: "Lutris integrado ao Wine do sistema, sem isolamento Flatpak.", fonte: "https://lutris.net/", pos_formatacao: false,
+        debian: Some("lutris"), fedora: Some("lutris"), arch: Some("lutris"), suse: None },
+    PacoteDistro { id: "timeshift", nome: "Timeshift", grupo: "Pela distro",
+        serve: "Ponto de restauração do sistema Linux, para voltar atrás se uma atualização quebrar.", fonte: "https://github.com/linuxmint/timeshift", pos_formatacao: true,
+        debian: Some("timeshift"), fedora: Some("timeshift"), arch: Some("timeshift"), suse: None },
+    PacoteDistro { id: "flatpak", nome: "Flatpak", grupo: "Pela distro",
+        serve: "A base dos instaladores Flatpak desta tela, se a distro ainda não tiver.", fonte: "https://flatpak.org/", pos_formatacao: true,
+        debian: Some("flatpak"), fedora: Some("flatpak"), arch: Some("flatpak"), suse: Some("flatpak") },
+    PacoteDistro { id: "compactadores", nome: "7-Zip (p7zip)", grupo: "Pela distro",
+        serve: "Abrir e criar .zip, .rar, .7z pelo terminal e pelo gerenciador de arquivos.", fonte: "https://www.7-zip.org/", pos_formatacao: true,
+        debian: Some("p7zip-full"), fedora: Some("p7zip"), arch: Some("7zip"), suse: Some("7zip") },
+    PacoteDistro { id: "fontes-noto", nome: "Fontes Noto", grupo: "Pela distro",
+        serve: "Fonte completa para não faltar caractere/emoji em site e documento.", fonte: "https://fonts.google.com/noto", pos_formatacao: false,
+        debian: Some("fonts-noto"), fedora: Some("google-noto-sans-fonts"), arch: Some("noto-fonts"), suse: None },
 ];
 
 /// Apps pré-instalados removíveis com segurança (debloat identificável).
@@ -952,6 +1356,9 @@ pub static NAO_FAZ: &[(&str, &str)] = &[
     ("Desfragmentar SSD / apagar pagefile / limpar Prefetch", "SSD usa TRIM; pagefile apagado quebra crash dump; Prefetch ajuda a abrir programa."),
     ("Driver updater genérico e 'game booster' que mata serviço", "troca driver bom por errado e gera stutter no resto do sistema."),
     ("Botão 'otimizar tudo' sem lista", "é assim que a pessoa descobre a quebra 3 dias depois sem saber qual ajuste foi."),
+    ("'Limpar RAM' e swappiness=0 no Linux", "o kernel usa RAM livre como cache de propósito; forçar esvaziar ou zerar o swap gera travada e pode matar programa por falta de memória. Aqui swappiness é 10, moderado e fora do núcleo."),
+    ("Desativar serviço do systemd no escuro", "serviço desativado quebra função dias depois sem pista do motivo. Aqui só indexador conhecido (Tracker/Baloo), mascarado com backup do estado anterior e desfazer."),
+    ("Kernel customizado e flag milagrosa de boot", "ganho de FPS é folclore na maioria dos PCs e kernel fora da distro perde atualização de segurança. O caminho oficial da distro continua mandando."),
     ("Desativar serviço (em vez de Manual)", "serviço desativado quebra função dias depois sem pista do motivo. Aqui serviço vai para Manual, nunca Desativado."),
 ];
 
@@ -974,14 +1381,31 @@ mod tests {
     #[test]
     fn presets_completos_sem_id_errado() {
         // filter_map esconderia id digitado errado: o tamanho tem que bater.
-        assert_eq!(preset("essencial").unwrap().len(), 13);
+        assert_eq!(preset("essencial").unwrap().len(), 15);
         assert_eq!(preset("pc-fraco").unwrap().len(), 15);
-        assert_eq!(preset("gamer").unwrap().len(), 14);
-        assert_eq!(preset("trabalho").unwrap().len(), 15);
-        assert_eq!(preset("notebook").unwrap().len(), 16);
-        assert_eq!(preset("privacidade").unwrap().len(), 15);
+        assert_eq!(preset("gamer").unwrap().len(), 15);
+        assert_eq!(preset("trabalho").unwrap().len(), 17);
+        assert_eq!(preset("notebook").unwrap().len(), 18);
+        assert_eq!(preset("privacidade").unwrap().len(), 18);
         assert_eq!(PRESETS.len(), 6);
-        assert_eq!(CATALOGO.len(), 87);
+        assert_eq!(CATALOGO.len(), 117);
+        // Aba Linux de verdade, não meia dúzia de item: paridade de
+        // categorias com a aba Windows e núcleo Linux em todo preset.
+        let linux: Vec<&Item> = CATALOGO.iter().filter(|i| i.sistema == Sistema::Linux).collect();
+        let windows: Vec<&Item> = CATALOGO.iter().filter(|i| i.sistema == Sistema::Windows).collect();
+        assert_eq!(linux.len(), 39);
+        assert_eq!(windows.len(), 78);
+        for cat in ["Privacidade", "Jogos e desempenho", "Sistema e interface",
+                    "Energia", "Rede", "Limpeza e espaço", "Atualizações", "Correções"] {
+            assert!(linux.iter().any(|i| i.categoria == cat), "Linux sem categoria {cat}");
+            assert!(windows.iter().any(|i| i.categoria == cat), "Windows sem categoria {cat}");
+        }
+        for def in PRESETS {
+            let nucleo_linux = def.nucleo.iter()
+                .filter(|id| buscar(id).map(|i| i.sistema == Sistema::Linux).unwrap_or(false))
+                .count();
+            assert!(nucleo_linux >= 2, "preset {} com núcleo Linux pobre: {nucleo_linux}", def.id);
+        }
     }
 
     #[test]
@@ -1012,6 +1436,8 @@ mod tests {
         assert!(!notebook.nucleo.contains(&"plano-alto-desempenho"));
         assert!(!notebook.extras.contains(&"plano-alto-desempenho"));
         assert!(!notebook.nucleo.contains(&"hibernacao-off"));
+        assert!(!notebook.nucleo.contains(&"linux-perfil-desempenho"));
+        assert!(!preset_def("gamer").unwrap().nucleo.contains(&"linux-perfil-economia"));
         for def in PRESETS {
             assert!(!(def.nucleo.contains(&"efeitos-visuais")
                 && def.nucleo.contains(&"sem-transparencia")),
@@ -1030,6 +1456,35 @@ mod tests {
             assert!(!inst.serve.is_empty() && !inst.grupo.is_empty());
         }
         assert!(INSTALADORES.iter().any(|i| i.pos_formatacao));
+        assert!(INSTALADORES.len() >= 40, "instaladores de menos: {}", INSTALADORES.len());
+        for id in ["Skillbrains.Lightshot", "Flow-Launcher.Flow-Launcher", "GOG.Galaxy", "Blizzard.BattleNet"] {
+            assert!(INSTALADORES.iter().any(|i| i.id == id), "faltou {id}");
+        }
+    }
+
+    #[test]
+    fn instaladores_linux_flatpak_e_distro() {
+        let mut vistos = HashSet::new();
+        for inst in INSTALADORES_LINUX {
+            assert!(vistos.insert(inst.id), "flatpak duplicado {}", inst.id);
+            // Id de Flatpak é domínio reverso: sem ponto, não é id válido.
+            assert!(inst.id.contains('.'), "id flatpak suspeito {}", inst.id);
+            assert!(inst.fonte.starts_with("https://"), "fonte não oficial {}", inst.id);
+            assert!(!inst.serve.is_empty() && !inst.grupo.is_empty());
+        }
+        assert!(INSTALADORES_LINUX.len() >= 30, "flatpak de menos: {}", INSTALADORES_LINUX.len());
+        assert!(INSTALADORES_LINUX.iter().any(|i| i.pos_formatacao));
+        for id in ["org.mozilla.firefox", "com.valvesoftware.Steam", "com.heroicgameslauncher.hgl"] {
+            assert!(INSTALADORES_LINUX.iter().any(|i| i.id == id), "faltou {id}");
+        }
+        for pacote in PACOTES_DISTRO {
+            assert!(vistos.insert(pacote.id), "pacote distro colide: {}", pacote.id);
+            assert!(pacote.debian.is_some() || pacote.fedora.is_some()
+                || pacote.arch.is_some() || pacote.suse.is_some(),
+                "pacote {} sem família nenhuma", pacote.id);
+            assert!(pacote.fonte.starts_with("https://"));
+        }
+        assert!(PACOTES_DISTRO.len() >= 12, "pacotes distro de menos: {}", PACOTES_DISTRO.len());
     }
 
 }

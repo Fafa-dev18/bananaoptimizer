@@ -1,4 +1,4 @@
-//! Interface gráfica (egui/eframe, glow) v3.3.0.
+//! Interface gráfica (egui/eframe, glow) v3.4.0.
 //! Identidade: a mesma do site — terminal limpo em grafite quente, amarelo
 //! banana como único acento, superfícies em camadas e cantos bem
 //! arredondados, no espírito de um app de desktop bem acabado. Motivo:
@@ -6,6 +6,10 @@
 //! Organização estilo utilitário pós-formatação: Início (presets),
 //! Instaladores, Ajustes, Configuração, Atualizações, Correções,
 //! Backup e Sobre — com terminal ao vivo mostrando cada comando real.
+//! Abre no MODO SIMPLES (padrão, para pessoa leiga): três ações grandes
+//! em linguagem comum — limpar lixo, otimização básica, PC lento — e
+//! prévia antes de qualquer mudança. O modo avançado (um toque no topo)
+//! mostra as 8 telas, busca, terminal e todos os presets/ajustes.
 //! Regra de ouro: interruptor só SELECIONA. Nada muda antes da simulação
 //! conferida; aplicar usa a seleção congelada na simulação.
 
@@ -107,9 +111,12 @@ enum Msg {
     Inicializacao(Result<Vec<(String, String)>, String>),
     Debloat(Result<Vec<(&'static str, &'static str)>, String>),
     Winget(bool, HashSet<String>),
+    Flatpak(bool, HashSet<String>),
 }
 
 pub struct App {
+    /// true = modo simples (padrão): pouca informação por tela.
+    modo_simples: bool,
     tela: Tela,
     busca: String,
     categoria: Option<&'static str>,
@@ -135,17 +142,24 @@ pub struct App {
     carregando_debloat: bool,
     // caches (nada de reler disco/alocar por frame)
     compativeis: Vec<&'static Item>,
-    categorias: Vec<&'static str>,
     busca_texto: HashMap<&'static str, String>,
     backup_cache: backup::Store,
     // terminal
     terminal: Vec<LinhaTerm>,
     terminal_aberto: bool,
     inicio: Instant,
+    // abas Windows/Linux (Ajustes e Instaladores): a aba do outro
+    // sistema é só leitura, selecionar/aplicar só na do sistema atual
+    aba_ajustes: Sistema,
+    aba_instaladores: Sistema,
     // instaladores
     inst_sel: HashSet<&'static str>,
+    inst_sel_linux: HashSet<&'static str>,
+    inst_confirmar: Vec<&'static str>,
     winget: Option<(bool, HashSet<String>)>,
     winget_carregando: bool,
+    flatpak: Option<(bool, HashSet<String>)>,
+    flatpak_carregando: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: egui::Context,
@@ -184,13 +198,7 @@ impl App {
             .iter()
             .filter(|i| engine::compativel(i))
             .collect();
-        let mut categorias: Vec<&'static str> = Vec::new();
-        for item in &compativeis {
-            if !categorias.contains(&item.categoria) {
-                categorias.push(item.categoria);
-            }
-        }
-        let busca_texto = compativeis
+        let busca_texto = catalog::CATALOGO
             .iter()
             .map(|i| {
                 (
@@ -200,6 +208,7 @@ impl App {
             })
             .collect();
         let mut app = App {
+            modo_simples: true,
             tela: Tela::Inicio,
             busca: String::new(),
             categoria: None,
@@ -223,15 +232,20 @@ impl App {
             carregando_inicializacao: false,
             carregando_debloat: false,
             compativeis,
-            categorias,
             busca_texto,
             backup_cache: backup::load(),
             terminal: Vec::new(),
             terminal_aberto: false,
             inicio: Instant::now(),
+            aba_ajustes: engine::sistema_atual(),
+            aba_instaladores: engine::sistema_atual(),
             inst_sel: HashSet::new(),
+            inst_sel_linux: HashSet::new(),
+            inst_confirmar: Vec::new(),
             winget: None,
             winget_carregando: false,
+            flatpak: None,
+            flatpak_carregando: false,
             tx,
             rx,
             ctx: cc.egui_ctx.clone(),
@@ -282,7 +296,7 @@ impl App {
         ids.sort_unstable();
         ids.dedup();
         self.simulando = true;
-        self.terminal_aberto = true;
+        if !self.modo_simples { self.terminal_aberto = true; }
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let mut linhas = Vec::new();
@@ -301,6 +315,51 @@ impl App {
 
     fn simular_selecionados(&mut self) {
         let ids: Vec<&'static str> = self.selecionados.iter().copied().collect();
+        self.simular_ids(ids, None, Vec::new(), Vec::new());
+    }
+
+    /// No modo simples só três telas aparecem; o resto é do avançado.
+    fn tela_visivel(&self, tela: Tela) -> bool {
+        !self.modo_simples
+            || matches!(tela, Tela::Inicio | Tela::Backup | Tela::Sobre)
+    }
+
+    fn nome_tela(&self, tela: Tela, nome: &'static str) -> &'static str {
+        if self.modo_simples {
+            match tela {
+                Tela::Backup => "Desfazer alterações",
+                Tela::Sobre => "Sobre",
+                _ => nome,
+            }
+        } else {
+            nome
+        }
+    }
+
+    /// Limpeza básica do modo simples: só cache/temporário seguro, sem
+    /// administrador e sem Lixeira. Sempre passa pela prévia (simulação)
+    /// com tamanho antes de apagar qualquer arquivo.
+    fn limpar_lixo_simples(&mut self) {
+        let ids: Vec<&'static str> = [
+            "limpeza-temporarios",
+            "limpeza-miniaturas",
+            "limpeza-crashdumps",
+            "linux-limpeza-cache",
+            "linux-limpeza-miniaturas",
+            "linux-limpeza-shader",
+        ]
+        .into_iter()
+        .filter(|id| {
+            catalog::buscar(id).map(|i| engine::compativel(i)).unwrap_or(false)
+        })
+        .collect();
+        if ids.is_empty() {
+            self.resultado = Some(
+                "Não achei pastas de lixo seguras para limpar neste sistema.".into(),
+            );
+            return;
+        }
+        self.selecionados = ids.iter().copied().collect();
         self.simular_ids(ids, None, Vec::new(), Vec::new());
     }
 
@@ -354,7 +413,7 @@ impl App {
         }
         self.ocupado = true;
         self.simulacao = None;
-        self.terminal_aberto = true;
+        if !self.modo_simples { self.terminal_aberto = true; }
         self.cancelar.store(false, Ordering::SeqCst);
         let windows = engine::sistema_atual() == Sistema::Windows;
         let total = ids.len() + usize::from(windows);
@@ -519,13 +578,13 @@ impl App {
         self.cancelar.store(false, Ordering::SeqCst);
         let total = ids.len();
         self.progresso = Some(Progresso {
-            titulo: "Instalando programas (winget)".into(), total,
+            titulo: "Instalando programas".into(), total,
             feitos: 0, ok: 0, falhas: 0, atual: "preparando…".into(),
         });
         let (tx, ctx, cancelar) = (self.tx.clone(), self.ctx.clone(), self.cancelar.clone());
         std::thread::spawn(move || {
             let mut prog = Progresso {
-                titulo: "Instalando programas (winget)".into(), total,
+                titulo: "Instalando programas".into(), total,
                 feitos: 0, ok: 0, falhas: 0, atual: String::new(),
             };
             for id in &ids {
@@ -542,8 +601,16 @@ impl App {
                     let (tag, texto) = tag_evento(ev);
                     enviar(&tx2, &ctx2, Msg::Term(tag, texto));
                 };
-                // Falhar um não para os outros.
-                match engine::winget_instalar(id, &mut cb) {
+                // Falhar um não para os outros. O id diz o caminho:
+                // winget no Windows, Flatpak ou distro no Linux.
+                let resultado = if catalog::INSTALADORES.iter().any(|i| i.id == *id) {
+                    engine::winget_instalar(id, &mut cb)
+                } else if catalog::INSTALADORES_LINUX.iter().any(|i| i.id == *id) {
+                    engine::flatpak_instalar(id, &mut cb)
+                } else {
+                    engine::distro_instalar(id, &mut cb)
+                };
+                match resultado {
                     Ok(m) => {
                         prog.ok += 1;
                         enviar(&tx, &ctx, Msg::Term("OK", format!(
@@ -622,6 +689,10 @@ impl App {
                 Msg::Winget(disponivel, instalados) => {
                     self.winget = Some((disponivel, instalados));
                     self.winget_carregando = false;
+                }
+                Msg::Flatpak(disponivel, instalados) => {
+                    self.flatpak = Some((disponivel, instalados));
+                    self.flatpak_carregando = false;
                 }
             }
         }
@@ -852,11 +923,11 @@ impl App {
         self.estados.get(id).copied().flatten()
     }
 
-    fn cartao_item(&mut self, ui: &mut egui::Ui, item: &'static Item) {
+    fn cartao_item(&mut self, ui: &mut egui::Ui, item: &'static Item, permitir_selecao: bool) {
         let selecionado = self.selecionados.contains(item.id);
         let estado = self.estado(item.id);
         let ja_aplicado = estado == Some(true);
-        let habilitado = !self.ocupado && self.simulacao.is_none();
+        let habilitado = permitir_selecao && !self.ocupado && self.simulacao.is_none();
         cartao(selecionado).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let mut marcado = selecionado;
@@ -923,7 +994,11 @@ impl App {
                     if !self.estados_prontos {
                         ui.label(RichText::new("verificando estado…").size(11.0).color(MUTED));
                     } else if estado.is_none() {
-                        ui.label(RichText::new("estado: ação pontual/não detectável").size(11.0).color(MUTED));
+                        ui.label(RichText::new(if permitir_selecao {
+                            "estado: ação pontual/não detectável"
+                        } else {
+                            "item do outro sistema: só leitura nesta aba"
+                        }).size(11.0).color(MUTED));
                     }
                 });
                 if self.expandidos.contains(item.id) {
@@ -941,7 +1016,7 @@ impl App {
     }
 
     /// Lista de itens com marcação em massa por categoria.
-    fn lista_itens(&mut self, ui: &mut egui::Ui, itens: Vec<&'static Item>, agrupar: bool) {
+    fn lista_itens(&mut self, ui: &mut egui::Ui, itens: Vec<&'static Item>, agrupar: bool, permitir_selecao: bool) {
         if itens.is_empty() {
             ui.label(RichText::new("Nada aqui para este sistema/busca.").size(14.0).color(TEXTO2));
             return;
@@ -958,7 +1033,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let todos = da_categoria.iter().all(|x| self.selecionados.contains(x.id));
                     let mut marcado = todos;
-                    if ui.add_enabled(!self.ocupado, egui::Checkbox::new(&mut marcado, "")).changed() {
+                    if ui.add_enabled(permitir_selecao && !self.ocupado, egui::Checkbox::new(&mut marcado, "")).changed() {
                         for x in &da_categoria {
                             if marcado {
                                 self.selecionados.insert(x.id);
@@ -969,17 +1044,24 @@ impl App {
                         self.simulacao = None;
                     }
                     ui.label(RichText::new(categoria_atual).size(15.0).strong().color(TEXTO));
-                    ui.label(RichText::new(format!("{} itens — caixa marca a categoria", da_categoria.len()))
-                        .size(11.0).color(MUTED));
+                    ui.label(RichText::new(if permitir_selecao {
+                        format!("{} itens — caixa marca a categoria", da_categoria.len())
+                    } else {
+                        format!("{} itens — só leitura nesta aba", da_categoria.len())
+                    }).size(11.0).color(MUTED));
                 });
                 ui.add_space(6.0);
             }
-            self.cartao_item(ui, item);
+            self.cartao_item(ui, item, permitir_selecao);
             i += 1;
         }
     }
 
     fn tela_inicio(&mut self, ui: &mut egui::Ui) {
+        if self.modo_simples {
+            self.tela_inicio_simples(ui);
+            return;
+        }
         cabecalho(ui, "Seu PC, sem complicação",
             "Escolha um conjunto pronto ou monte suas alterações em Ajustes. Nada muda antes da simulação.");
         let (so, mem, disco, gpu) = self.info.clone()
@@ -1080,14 +1162,133 @@ impl App {
             });
     }
 
+    /// Início do modo simples: uma pergunta, três ações grandes, uma
+    /// linha de contexto do PC e a porta para o avançado. Nada além.
+    fn tela_inicio_simples(&mut self, ui: &mut egui::Ui) {
+        cabecalho(ui, "O que você quer fazer?",
+            "Escolha uma opção. Antes de mudar qualquer coisa, você vê o que vai acontecer e confirma.");
+        // (título, explicação em linguagem comum, rodapé honesto, ação)
+        // ação: 0 = limpar lixo, 1 = preset essencial, 2 = preset pc-fraco
+        let acoes: [(&str, &str, &str, u8); 3] = [
+            ("Limpar o lixo do PC",
+             "Apaga arquivos temporários e caches que os programas recriam sozinhos. Não mexe nos seus documentos, fotos nem programas.",
+             "Você confere o tamanho antes. Sem volta, mas é só lixo temporário.", 0),
+            ("Otimização básica",
+             if engine::sistema_atual() == Sistema::Windows {
+                 "Tira anúncios, sugestões e ruído do sistema, sem mudar o jeito que você usa o PC."
+             } else {
+                 "Tira busca externa, rastro de recentes e liga o TRIM do SSD, sem mudar o jeito que você usa o PC."
+             },
+             "Dá para desfazer tudo depois, em \u{201c}Desfazer alterações\u{201d}.", 1),
+            ("Meu PC está lento",
+             if engine::sistema_atual() == Sistema::Windows {
+                 "Deixa a tela mais leve e fecha processo desnecessário em segundo plano. Não transforma PC antigo em PC novo."
+             } else {
+                 "Deixa a tela mais leve e tira peso de segundo plano, como indexação de arquivos. Não transforma PC antigo em PC novo."
+             },
+             "Dá para desfazer tudo depois, em \u{201c}Desfazer alterações\u{201d}.", 2),
+        ];
+        let mut escolhida: Option<u8> = None;
+        grade(ui, acoes.len(), 280.0, |ui, i, _| {
+            let (titulo, texto, rodape, acao) = acoes[i];
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(18.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width() - 36.0);
+                    ui.label(RichText::new(titulo).size(19.0).strong().color(TEXTO));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(texto).size(14.5).color(TEXTO2));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(rodape).size(12.0).color(MUTED));
+                    ui.add_space(12.0);
+                    if botao_principal(ui, "Ver o que vai acontecer",
+                        !self.ocupado && !self.simulando).clicked() {
+                        escolhida = Some(acao);
+                    }
+                });
+        });
+        match escolhida {
+            Some(0) => self.limpar_lixo_simples(),
+            Some(1) => { if let Some(def) = catalog::preset_def("essencial") { self.abrir_preset(def); } }
+            Some(2) => { if let Some(def) = catalog::preset_def("pc-fraco") { self.abrir_preset(def); } }
+            _ => {}
+        }
+        ui.add_space(14.0);
+        if let Some((so, mem, disco, _gpu)) = &self.info {
+            ui.label(RichText::new(format!("Este PC: {so} \u{b7} memória {mem} \u{b7} disco {disco}"))
+                .size(12.5).color(MUTED));
+            ui.add_space(10.0);
+        }
+        if botao_secundario(ui, "Quero ver todas as opções (modo avançado)", true).clicked() {
+            self.modo_simples = false;
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(
+            "Tudo acontece neste PC, sem conta e sem enviar seus dados.")
+            .size(12.5).color(MUTED));
+    }
+
+    /// Abas Windows/Linux: cada sistema tem catálogo próprio, nas mesmas
+    /// categorias. A aba do outro sistema é só leitura — selecionar e
+    /// aplicar, só na aba do sistema que está rodando neste PC.
+    fn seletor_sistema(ui: &mut egui::Ui, aba: Sistema) -> Option<Sistema> {
+        let atual = engine::sistema_atual();
+        let mut escolhida = None;
+        ui.horizontal_wrapped(|ui| {
+            for sistema in [Sistema::Windows, Sistema::Linux] {
+                let rotulo = if sistema == atual {
+                    format!("{} (neste PC)", sistema.rotulo())
+                } else {
+                    sistema.rotulo().to_string()
+                };
+                if ui.selectable_label(aba == sistema, rotulo).clicked() {
+                    escolhida = Some(sistema);
+                }
+            }
+        });
+        escolhida
+    }
+
+    fn categorias_de(sistema: Sistema) -> Vec<&'static str> {
+        const ORDEM: &[&str] = &[
+            "Privacidade", "Jogos e desempenho", "Sistema e interface", "Rede",
+            "Energia", "Limpeza e espaço", "Serviços", "Atualizações", "Correções",
+        ];
+        ORDEM.iter().copied()
+            .filter(|cat| catalog::CATALOGO.iter()
+                .any(|i| i.sistema == sistema && i.categoria == *cat))
+            .collect()
+    }
+
     fn tela_ajustes(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Ajustes",
             "Marque o que fizer sentido. A caixa/interruptor só seleciona; você confere tudo na simulação.");
+        if let Some(sistema) = Self::seletor_sistema(ui, self.aba_ajustes) {
+            self.aba_ajustes = sistema;
+            self.categoria = None;
+        }
+        let neste_pc = self.aba_ajustes == engine::sistema_atual();
+        let total_aba = catalog::CATALOGO.iter()
+            .filter(|i| i.sistema == self.aba_ajustes).count();
+        ui.add_space(6.0);
+        if !neste_pc {
+            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(format!(
+                        "Você está vendo a aba {}. Neste PC roda {}: dá para ler tudo, \
+                         mas selecionar e aplicar só na aba do seu sistema.",
+                        self.aba_ajustes.rotulo(), engine::sistema_atual().rotulo()))
+                        .size(13.0).color(TEXTO2));
+                });
+            ui.add_space(8.0);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!(
-                "{} opções neste sistema • {} selecionadas",
-                self.compativeis.len(), self.selecionados.len())).size(13.0).color(MUTED));
-            if botao_secundario(ui, "Marcar visíveis", !self.ocupado).clicked() {
+                "{} opções de {} • {} selecionadas",
+                total_aba, self.aba_ajustes.rotulo(), self.selecionados.len()))
+                .size(13.0).color(MUTED));
+            if botao_secundario(ui, "Marcar visíveis", neste_pc && !self.ocupado).clicked() {
                 for item in self.itens_visiveis() {
                     self.selecionados.insert(item.id);
                 }
@@ -1098,7 +1299,7 @@ impl App {
                 self.simulacao = None;
             }
             if botao_principal(ui, "Simular alterações",
-                !self.selecionados.is_empty() && !self.ocupado && !self.simulando).clicked() {
+                neste_pc && !self.selecionados.is_empty() && !self.ocupado && !self.simulando).clicked() {
                 self.simular_selecionados();
             }
         });
@@ -1107,7 +1308,7 @@ impl App {
             if ui.selectable_label(self.categoria.is_none(), "Todas").clicked() {
                 self.categoria = None;
             }
-            for cat in self.categorias.clone() {
+            for cat in Self::categorias_de(self.aba_ajustes) {
                 if ui.selectable_label(self.categoria == Some(cat), cat).clicked() {
                     self.categoria = Some(cat);
                 }
@@ -1120,17 +1321,17 @@ impl App {
                 "Nada encontrado para “{}”. Tente “jogo”, “rede” ou “privacidade”.", self.busca))
                 .size(14.0).color(TEXTO2));
         }
-        self.lista_itens(ui, itens, true);
+        self.lista_itens(ui, itens, true, neste_pc);
     }
 
     fn itens_visiveis(&self) -> Vec<&'static Item> {
         let busca = self.busca.to_lowercase();
-        let ordem = &self.categorias;
-        let mut itens: Vec<&'static Item> = self.compativeis.iter()
+        let ordem = Self::categorias_de(self.aba_ajustes);
+        let mut itens: Vec<&'static Item> = catalog::CATALOGO.iter()
+            .filter(|i| i.sistema == self.aba_ajustes)
             .filter(|i| self.categoria.map(|c| i.categoria == c).unwrap_or(true))
             .filter(|i| busca.is_empty()
                 || self.busca_texto.get(i.id).map(|t| t.contains(&busca)).unwrap_or(false))
-            .copied()
             .collect();
         itens.sort_by_key(|i| ordem.iter().position(|c| *c == i.categoria).unwrap_or(usize::MAX));
         itens
@@ -1140,16 +1341,234 @@ impl App {
 impl App {
     fn tela_instaladores(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Instaladores — pós-formatação",
-            "Programas essenciais instalados pelo winget, o gerenciador oficial da Microsoft. \
-             Nenhum instalador embutido, nenhum download de site duvidoso.");
+            "Programas essenciais pelo caminho oficial de cada sistema: winget no Windows, \
+             Flatpak (Flathub) e gerenciador da distro no Linux. Nenhum instalador embutido, \
+             nenhum download de site duvidoso.");
+        if let Some(sistema) = Self::seletor_sistema(ui, self.aba_instaladores) {
+            self.aba_instaladores = sistema;
+        }
+        ui.add_space(8.0);
+        match self.aba_instaladores {
+            Sistema::Windows => self.tela_instaladores_windows(ui),
+            Sistema::Linux => self.tela_instaladores_linux(ui),
+        }
+    }
+
+    fn nota_outro_sistema(ui: &mut egui::Ui, aba: Sistema) {
+        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
+            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new(format!(
+                    "Você está vendo a aba {}. Neste PC roda {}: a lista é só referência, \
+                     instalar só na aba do seu sistema.",
+                    aba.rotulo(), engine::sistema_atual().rotulo()))
+                    .size(13.0).color(TEXTO2));
+            });
+        ui.add_space(10.0);
+    }
+
+    fn tela_instaladores_linux(&mut self, ui: &mut egui::Ui) {
+        let neste_pc = engine::sistema_atual() == Sistema::Linux;
+        let familia = engine::familia_distro();
+        if !neste_pc {
+            Self::nota_outro_sistema(ui, Sistema::Linux);
+        } else {
+            ui.label(RichText::new(format!(
+                "Distro detectada: {}. App vai pelo Flatpak do usuário (sem sudo); \
+                 ferramenta de sistema vai pelo gerenciador da distro, pedindo senha uma vez por programa.",
+                familia.rotulo())).size(13.0).color(TEXTO2));
+            ui.add_space(8.0);
+            if self.flatpak.is_none() && !self.flatpak_carregando {
+                self.flatpak_carregando = true;
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                std::thread::spawn(move || {
+                    let disponivel = engine::flatpak_disponivel();
+                    let instalados = if disponivel {
+                        engine::flatpak_instalados()
+                    } else {
+                        HashSet::new()
+                    };
+                    enviar(&tx, &ctx, Msg::Flatpak(disponivel, instalados));
+                });
+            }
+            match &self.flatpak {
+                None => {
+                    ui.horizontal(|ui| {
+                        spinner_arco(ui);
+                        ui.label(RichText::new("Verificando o Flatpak e o que já está instalado…")
+                            .size(13.0).color(TEXTO2));
+                    });
+                }
+                Some((false, _)) => {
+                    egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
+                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Flatpak não encontrado neste PC")
+                                .size(15.0).strong().color(AVISO));
+                            ui.label(RichText::new(
+                                "Marque o pacote Flatpak na seção 'Pela distro' aqui embaixo e instale \
+                                 por ele — é o caminho oficial da sua distro. Depois reabra o BananaOptimizer.")
+                                .size(13.0).color(TEXTO2));
+                        });
+                }
+                Some((true, _)) => {}
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if botao_secundario(ui, "Conjunto Pós-formatação", !self.ocupado).clicked() {
+                    self.inst_sel_linux = catalog::INSTALADORES_LINUX.iter()
+                        .filter(|i| i.pos_formatacao).map(|i| i.id)
+                        .chain(catalog::PACOTES_DISTRO.iter()
+                            .filter(|p| p.pos_formatacao)
+                            .filter(|p| engine::pacote_na_familia(p, familia).is_some())
+                            .map(|p| p.id))
+                        .collect();
+                }
+                if botao_secundario(ui, "Limpar", !self.ocupado).clicked() {
+                    self.inst_sel_linux.clear();
+                }
+                if botao_principal(ui,
+                    &format!("Conferir e instalar ({})", self.inst_sel_linux.len()),
+                    !self.inst_sel_linux.is_empty() && !self.ocupado).clicked() {
+                    let mut ids: Vec<&'static str> =
+                        self.inst_sel_linux.iter().copied().collect();
+                    ids.sort_unstable();
+                    self.inst_confirmar = ids;
+                    self.confirmar_instalar = true;
+                }
+            });
+            ui.add_space(8.0);
+        }
+        let instalados: HashSet<String> = match &self.flatpak {
+            Some((_, s)) => s.clone(),
+            None => HashSet::new(),
+        };
+        // Flatpak (Flathub)
+        titulo_secao(ui, "Aplicativos Flatpak (Flathub)");
+        ui.label(RichText::new(
+            "Instalação para o seu usuário, sem sudo, do repositório oficial Flathub.")
+            .size(13.0).color(TEXTO2));
+        ui.add_space(8.0);
+        let mut grupo_atual = "";
+        for inst in catalog::INSTALADORES_LINUX {
+            if inst.grupo != grupo_atual {
+                grupo_atual = inst.grupo;
+                ui.add_space(8.0);
+                ui.label(RichText::new(grupo_atual).size(15.0).strong().color(TEXTO));
+                ui.add_space(4.0);
+            }
+            let ja = instalados.contains(inst.id);
+            let selecionado = self.inst_sel_linux.contains(inst.id);
+            cartao(selecionado)
+                .inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let mut marcado = selecionado;
+                        let pode = neste_pc && !self.ocupado;
+                        if ui.add_enabled(pode, egui::Checkbox::new(&mut marcado, "")).changed() {
+                            if marcado {
+                                self.inst_sel_linux.insert(inst.id);
+                            } else {
+                                self.inst_sel_linux.remove(inst.id);
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(inst.nome).size(15.0).strong().color(TEXTO));
+                                if ja { etiqueta(ui, "já instalado", SUCESSO); }
+                                if inst.pos_formatacao { etiqueta(ui, "pós-formatação", INFO); }
+                            });
+                            ui.label(RichText::new(inst.serve).size(13.0).color(TEXTO2));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("flatpak: {}", inst.id))
+                                    .size(11.0).color(MUTED).monospace());
+                                ui.hyperlink_to("site oficial", inst.fonte);
+                            });
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        // Pela distro
+        ui.add_space(14.0);
+        titulo_secao(ui, "Pela distro (gerenciador oficial)");
+        ui.label(RichText::new(if neste_pc {
+            format!("Ferramenta de sistema pelo {}: pede senha de administrador (pkexec) \
+                     e o comando exato aparece na conferência antes de instalar.",
+                familia.rotulo())
+        } else {
+            "Ferramenta de sistema pelo gerenciador da distro (apt, dnf, pacman ou zypper), \
+             com o nome do pacote de cada família.".to_string()
+        }).size(13.0).color(TEXTO2));
+        ui.add_space(8.0);
+        for pacote in catalog::PACOTES_DISTRO {
+            let nome_pacote = engine::pacote_na_familia(pacote, familia);
+            let ja = neste_pc && engine::pacote_distro_ja_instalado(pacote.id);
+            let selecionado = self.inst_sel_linux.contains(pacote.id);
+            cartao(selecionado)
+                .inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let mut marcado = selecionado;
+                        let pode = neste_pc && nome_pacote.is_some() && !self.ocupado;
+                        if ui.add_enabled(pode, egui::Checkbox::new(&mut marcado, "")).changed() {
+                            if marcado {
+                                self.inst_sel_linux.insert(pacote.id);
+                            } else {
+                                self.inst_sel_linux.remove(pacote.id);
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(pacote.nome).size(15.0).strong().color(TEXTO));
+                                if ja { etiqueta(ui, "já instalado", SUCESSO); }
+                                if pacote.pos_formatacao { etiqueta(ui, "pós-formatação", INFO); }
+                                etiqueta(ui, pacote.grupo, INFO);
+                                if neste_pc && nome_pacote.is_none() {
+                                    etiqueta(ui, "sem pacote nesta distro", AVISO);
+                                }
+                            });
+                            ui.label(RichText::new(pacote.serve).size(13.0).color(TEXTO2));
+                            ui.horizontal_wrapped(|ui| {
+                                let detalhe = if neste_pc {
+                                    match nome_pacote {
+                                        Some(nome) => format!("pacote: {nome}"),
+                                        None => "pacote: não oferecido nesta família".into(),
+                                    }
+                                } else {
+                                    format!("pacotes: apt {} • dnf {} • pacman {} • zypper {}",
+                                        pacote.debian.unwrap_or("—"), pacote.fedora.unwrap_or("—"),
+                                        pacote.arch.unwrap_or("—"), pacote.suse.unwrap_or("—"))
+                                };
+                                ui.label(RichText::new(detalhe)
+                                    .size(11.0).color(MUTED).monospace());
+                                ui.hyperlink_to("site oficial", pacote.fonte);
+                            });
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        // Drivers no Linux: kernel + distro, nunca atualizador genérico.
+        ui.add_space(14.0);
+        titulo_secao(ui, "Drivers");
+        ui.label(RichText::new(
+            "No Linux, driver vem do kernel e do repositório da distro — nunca de \
+             \"atualizador de driver\" genérico. Placa NVIDIA: use o gerenciador de drivers \
+             da sua distro (ex.: 'Drivers adicionais' no Ubuntu/Mint, akmod-nvidia no Fedora, \
+             nvidia no Arch/CachyOS). AMD e Intel já vêm no kernel/Mesa.")
+            .size(13.0).color(TEXTO2));
+    }
+
+    fn tela_instaladores_windows(&mut self, ui: &mut egui::Ui) {
         if engine::sistema_atual() != Sistema::Windows {
             egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
                 .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(
-                        "Instalador automático é recurso do Windows (winget). No Linux, use o \
-                         gerenciador da sua distro (apt, dnf, pacman, Flatpak) — é o caminho \
-                         oficial e atualizado. A lista abaixo serve de referência do que procurar.")
+                        "Você está vendo a aba Windows. Neste PC roda Linux: a lista abaixo é só \
+                         referência. Para instalar de verdade aqui, use a aba Linux — Flatpak \
+                         (Flathub) e gerenciador da sua distro, o caminho oficial.")
                         .size(13.0).color(TEXTO2));
                 });
             ui.add_space(10.0);
@@ -1207,6 +1626,9 @@ impl App {
                 if botao_principal(ui,
                     &format!("Conferir e instalar ({})", self.inst_sel.len()),
                     winget_ok && !self.inst_sel.is_empty() && !self.ocupado).clicked() {
+                    let mut ids: Vec<&'static str> = self.inst_sel.iter().copied().collect();
+                    ids.sort_unstable();
+                    self.inst_confirmar = ids;
                     self.confirmar_instalar = true;
                 }
             });
@@ -1363,14 +1785,16 @@ impl App {
         }
         ui.add_space(16.0);
         titulo_secao(ui, "Serviços, energia e disco");
-        ui.label(RichText::new(
-            "Serviço vai para Manual, nunca Desativado. SSD recebe só TRIM; HD, desfragmentação oficial.")
-            .size(13.0).color(TEXTO2));
+        ui.label(RichText::new(if engine::sistema_atual() == Sistema::Windows {
+            "Serviço vai para Manual, nunca Desativado. SSD recebe só TRIM; HD, desfragmentação oficial."
+        } else {
+            "Indexador conhecido mascarado com backup, perfil de energia oficial e TRIM semanal do SSD. SSD nunca é desfragmentado aqui."
+        }).size(13.0).color(TEXTO2));
         ui.add_space(8.0);
         let itens: Vec<&'static Item> = self.compativeis.iter()
             .filter(|i| i.categoria == "Serviços" || i.categoria == "Energia")
             .copied().collect();
-        self.lista_itens(ui, itens, true);
+        self.lista_itens(ui, itens, true, true);
         if engine::sistema_atual() == Sistema::Windows {
             ui.add_space(14.0);
             titulo_secao(ui, "Apps pré-instalados removíveis (debloat)");
@@ -1446,44 +1870,60 @@ impl App {
     }
 
     fn tela_atualizacoes(&mut self, ui: &mut egui::Ui) {
-        cabecalho(ui, "Atualizações",
-            "Pausar com prazo e política oficial — nunca matar serviço no escuro.");
-        egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
-            .show(ui, |ui| {
-                ui.label(RichText::new("Aviso importante").size(15.0).strong().color(AVISO));
-                ui.label(RichText::new(
-                    "Pausar ou desativar atualização atrasa correção de segurança. A pausa aqui tem \
-                     prazo (35 dias) e volta sozinha; o resto só use se você confere update manualmente. \
-                     Nenhum destes itens entra em preset.")
-                    .size(13.0).color(TEXTO2));
-                ui.hyperlink_to("Abrir Windows Update nas Configurações", "ms-settings:windowsupdate");
-            });
-        ui.add_space(12.0);
-        if engine::sistema_atual() != Sistema::Windows {
-            ui.label(RichText::new(
-                "No Linux, atualização é pelo gerenciador da distro — não pausamos nada por aqui.")
-                .size(14.0).color(TEXTO2));
-            return;
+        if engine::sistema_atual() == Sistema::Windows {
+            cabecalho(ui, "Atualizações",
+                "Pausar com prazo e política oficial — nunca matar serviço no escuro.");
+            egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Aviso importante").size(15.0).strong().color(AVISO));
+                    ui.label(RichText::new(
+                        "Pausar ou desativar atualização atrasa correção de segurança. A pausa aqui tem \
+                         prazo (35 dias) e volta sozinha; o resto só use se você confere update manualmente. \
+                         Nenhum destes itens entra em preset.")
+                        .size(13.0).color(TEXTO2));
+                    ui.hyperlink_to("Abrir Windows Update nas Configurações", "ms-settings:windowsupdate");
+                });
+            ui.add_space(12.0);
+        } else {
+            cabecalho(ui, "Atualizações",
+                "Atualizar pelo caminho oficial da sua distro e do Flatpak — nada de pausar \
+                 correção de segurança no escuro.");
+            ui.label(RichText::new(format!(
+                "Distro detectada: {}. O comando exato aparece na simulação, a saída roda \
+                 ao vivo no terminal e atualização não se desfaz por aqui.",
+                engine::familia_distro().rotulo()))
+                .size(13.0).color(TEXTO2));
+            ui.add_space(12.0);
         }
         let itens: Vec<&'static Item> = self.compativeis.iter()
             .filter(|i| i.categoria == "Atualizações").copied().collect();
-        self.lista_itens(ui, itens, false);
+        self.lista_itens(ui, itens, false, true);
     }
 
     fn tela_correcoes(&mut self, ui: &mut egui::Ui) {
-        cabecalho(ui, "Correções",
-            "Reparos oficiais da Microsoft e faxina estreita de registro, com simulação e terminal.");
-        ui.label(RichText::new(
-            "Nada de script copiado de utilitário de terceiro: SFC, DISM, wsreset e netsh são \
-             ferramentas do próprio Windows. Registro aqui é só histórico/MRU e Run inválido, \
-             com backup exportado — ganho de desempenho praticamente nenhum, e dizemos isso.")
-            .size(13.0).color(TEXTO2));
+        if engine::sistema_atual() == Sistema::Windows {
+            cabecalho(ui, "Correções",
+                "Reparos oficiais da Microsoft e faxina estreita de registro, com simulação e terminal.");
+            ui.label(RichText::new(
+                "Nada de script copiado de utilitário de terceiro: SFC, DISM, wsreset e netsh são \
+                 ferramentas do próprio Windows. Registro aqui é só histórico/MRU e Run inválido, \
+                 com backup exportado — ganho de desempenho praticamente nenhum, e dizemos isso.")
+                .size(13.0).color(TEXTO2));
+        } else {
+            cabecalho(ui, "Correções",
+                "Reparos oficiais do próprio Linux, com simulação e terminal.");
+            ui.label(RichText::new(
+                "Nada de script copiado de utilitário de terceiro: fc-cache e flatpak repair são \
+                 ferramentas do próprio sistema. Correção aqui é cache e instalação quebrada, \
+                 não tweak de desempenho — e dizemos isso.")
+                .size(13.0).color(TEXTO2));
+        }
         ui.add_space(10.0);
         let itens: Vec<&'static Item> = self.compativeis.iter()
             .filter(|i| i.categoria == "Correções" || i.id == "limpeza-update-cache")
             .copied().collect();
-        self.lista_itens(ui, itens, false);
+        self.lista_itens(ui, itens, false, true);
     }
 
     fn tela_backup(&mut self, ui: &mut egui::Ui) {
@@ -1533,9 +1973,13 @@ impl App {
     fn tela_sobre(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Sobre e limites",
             "O que o BananaOptimizer faz — e o que ele se recusa a fazer.");
+        let n_windows = catalog::CATALOGO.iter()
+            .filter(|i| i.sistema == Sistema::Windows).count();
+        let n_linux = catalog::CATALOGO.iter()
+            .filter(|i| i.sistema == Sistema::Linux).count();
         ui.label(RichText::new(format!(
-            "Versão {} • leve, portátil, sem instalador, sem conta, sem telemetria. {} opções neste catálogo.",
-            env!("CARGO_PKG_VERSION"), catalog::CATALOGO.len()))
+            "Versão {} • leve, portátil, sem conta, sem telemetria. Catálogo com aba Windows              ({} opções) e aba Linux ({} opções), cada uma só com ajuste do seu sistema.",
+            env!("CARGO_PKG_VERSION"), n_windows, n_linux))
             .size(14.0).color(TEXTO2));
         ui.add_space(12.0);
         titulo_secao(ui, "O que não fazemos, e por quê");
@@ -1652,20 +2096,28 @@ impl App {
             .max_width(largura)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                etiqueta(ui, "SIMULAÇÃO — nada foi alterado", INFO);
+                etiqueta(ui, if self.modo_simples {
+                    "PRÉVIA — nada foi alterado ainda"
+                } else {
+                    "SIMULAÇÃO — nada foi alterado"
+                }, INFO);
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!(
-                    "{} alteração(ões) congeladas nesta lista. O backup do estado anterior é criado antes de aplicar.",
-                    ids.len())).size(13.0).color(TEXTO2));
+                ui.label(RichText::new(if self.modo_simples {
+                    format!("{} coisa(s) vão acontecer, nesta lista. Só começa se você tocar em \u{201c}Fazer agora\u{201d}.", ids.len())
+                } else {
+                    format!("{} alteração(ões) congeladas nesta lista. O backup do estado anterior é criado antes de aplicar.", ids.len())
+                }).size(13.0).color(TEXTO2));
                 for aviso in &avisos {
                     ui.label(RichText::new(aviso).size(13.0).color(AVISO));
                 }
                 if !ja_ativas.is_empty() {
                     let nomes: Vec<&str> = ja_ativas.iter()
                         .filter_map(|id| catalog::buscar(id)).map(|i| i.nome).collect();
-                    ui.label(RichText::new(format!(
-                        "Já ativas (fora da seleção): {}", nomes.join("; ")))
-                        .size(12.0).color(MUTED));
+                    ui.label(RichText::new(if self.modo_simples {
+                        format!("{} já estava(m) assim neste PC, então não precisa mexer.", nomes.len())
+                    } else {
+                        format!("Já ativas (fora da seleção): {}", nomes.join("; "))
+                    }).size(12.0).color(MUTED));
                 }
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
@@ -1673,18 +2125,28 @@ impl App {
                         if let Some(item) = catalog::buscar(id) {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(item.nome).size(14.0).strong().color(TEXTO));
-                                etiqueta(ui, item.risco.rotulo(),
-                                    if item.risco == Risco::Seguro { SUCESSO } else { AVISO });
-                                if item.admin { etiqueta(ui, "administrador", AVISO); }
+                                if !self.modo_simples {
+                                    etiqueta(ui, item.risco.rotulo(),
+                                        if item.risco == Risco::Seguro { SUCESSO } else { AVISO });
+                                    if item.admin { etiqueta(ui, "administrador", AVISO); }
+                                }
                             });
-                            for linha in linhas_item {
-                                ui.label(RichText::new(linha).size(12.5).color(TEXTO2).monospace());
+                            if self.modo_simples
+                                && !matches!(item.acao, catalog::Acao::Limpeza(_)) {
+                                // Linguagem comum no lugar do comando técnico;
+                                // o detalhe completo fica no modo avançado.
+                                ui.label(RichText::new(item.descricao).size(13.0).color(TEXTO2));
+                            } else {
+                                for linha in linhas_item {
+                                    let texto = RichText::new(linha).size(12.5).color(TEXTO2);
+                                    ui.label(if self.modo_simples { texto } else { texto.monospace() });
+                                }
                             }
                             ui.add_space(8.0);
                         }
                     }
                 });
-                if let Some(pid) = preset_id {
+                if let Some(pid) = preset_id.filter(|_| !self.modo_simples) {
                     if let Some(def) = catalog::preset_def(pid) {
                         let extras: Vec<&'static Item> = def.extras.iter()
                             .filter_map(|id| catalog::buscar(id))
@@ -1711,10 +2173,12 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if botao_principal(ui, "Aplicar agora", !self.ocupado).clicked() {
+                    if botao_principal(ui, if self.modo_simples { "Fazer agora" } else { "Aplicar agora" },
+                        !self.ocupado).clicked() {
                         aplicar = true;
                     }
-                    if botao_secundario(ui, "Voltar e ajustar", true).clicked() {
+                    if botao_secundario(ui, if self.modo_simples { "Voltar" } else { "Voltar e ajustar" },
+                        true).clicked() {
                         fechar = true;
                     }
                 });
@@ -1741,8 +2205,7 @@ impl App {
         if !self.confirmar_instalar {
             return;
         }
-        let mut ids: Vec<&'static str> = self.inst_sel.iter().copied().collect();
-        ids.sort_unstable();
+        let ids: Vec<&'static str> = self.inst_confirmar.clone();
         let mut fechar = false;
         let mut instalar = false;
         let largura = (ctx.screen_rect().width() - 32.0).clamp(320.0, 680.0);
@@ -1754,17 +2217,25 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(RichText::new(format!(
-                    "{} programa(s), um a um pelo winget. Falhar um não para os outros; dá para cancelar entre programas.",
+                    "{} programa(s), um a um pelo caminho oficial de cada um. Falhar um não para os outros; dá para cancelar entre programas.",
                     ids.len())).size(13.0).color(TEXTO2));
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for id in &ids {
-                        if let Some(inst) = catalog::INSTALADORES.iter().find(|i| i.id == *id) {
-                            ui.label(RichText::new(inst.nome).size(14.0).strong().color(TEXTO));
-                            ui.label(RichText::new(format!(
-                                "winget install --id {} -e --silent --accept-package-agreements --accept-source-agreements",
-                                inst.id)).size(12.5).color(TEXTO2).monospace());
-                        }
+                        let (nome, comando) =
+                            if let Some(inst) = catalog::INSTALADORES.iter().find(|i| i.id == *id) {
+                                (inst.nome, format!(
+                                    "winget install --id {} -e --silent --accept-package-agreements --accept-source-agreements",
+                                    inst.id))
+                            } else if let Some(inst) = catalog::INSTALADORES_LINUX.iter().find(|i| i.id == *id) {
+                                (inst.nome, engine::comando_flatpak_texto(inst.id))
+                            } else if let Some(pacote) = catalog::PACOTES_DISTRO.iter().find(|p| p.id == *id) {
+                                (pacote.nome, engine::comando_distro_texto(pacote.id))
+                            } else {
+                                (*id, "fora do catálogo".to_string())
+                            };
+                        ui.label(RichText::new(nome).size(14.0).strong().color(TEXTO));
+                        ui.label(RichText::new(comando).size(12.5).color(TEXTO2).monospace());
                     }
                 });
                 ui.add_space(8.0);
@@ -1815,22 +2286,42 @@ impl eframe::App for App {
                         ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .size(11.0).color(MUTED));
                     }
-                    let busca_w = (largura * 0.32).clamp(100.0, 340.0);
-                    let resp = ui.add(egui::TextEdit::singleline(&mut self.busca)
-                        .hint_text("Buscar ajuste — jogo, rede, privacidade…")
-                        .desired_width(busca_w));
-                    if resp.changed() && !self.busca.is_empty() {
-                        self.tela = Tela::Ajustes;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ui.selectable_label(self.modo_simples, "Simples").clicked()
+                            && !self.modo_simples {
+                            self.modo_simples = true;
+                            self.terminal_aberto = false;
+                            if !self.tela_visivel(self.tela) {
+                                self.tela = Tela::Inicio;
+                            }
+                        }
+                        if ui.selectable_label(!self.modo_simples, "Avançado").clicked() {
+                            self.modo_simples = false;
+                        }
+                    });
+                    if !self.modo_simples {
+                        let busca_w = (largura * 0.32).clamp(100.0, 340.0);
+                        let resp = ui.add(egui::TextEdit::singleline(&mut self.busca)
+                            .hint_text("Buscar ajuste — jogo, rede, privacidade…")
+                            .desired_width(busca_w));
+                        if resp.changed() && !self.busca.is_empty() {
+                            self.tela = Tela::Ajustes;
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let rotulo = if self.terminal_aberto { "Fechar terminal" } else { "Terminal" };
-                        if botao_secundario(ui, rotulo, true).clicked() {
-                            self.terminal_aberto = !self.terminal_aberto;
+                        if !self.modo_simples {
+                            let rotulo = if self.terminal_aberto { "Fechar terminal" } else { "Terminal" };
+                            if botao_secundario(ui, rotulo, true).clicked() {
+                                self.terminal_aberto = !self.terminal_aberto;
+                            }
                         }
-                        if largura >= 820.0 && self.eh_admin == Some(true) {
+                        if !self.modo_simples && largura >= 820.0
+                            && self.eh_admin == Some(true) {
                             etiqueta(ui, "administrador", ACENTO);
                         }
-                        if largura >= 820.0 && !self.backup_cache.is_empty() {
+                        if !self.modo_simples && largura >= 820.0
+                            && !self.backup_cache.is_empty() {
                             etiqueta(ui, "backup ativo", SUCESSO);
                         }
                     });
@@ -1847,6 +2338,8 @@ impl eframe::App for App {
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (tela, nome, _) in TELAS {
+                                if !self.tela_visivel(tela) { continue; }
+                                let nome = self.nome_tela(tela, nome);
                                 if ui.add_enabled(!self.ocupado && !modal_aberto,
                                     egui::SelectableLabel::new(self.tela == tela, nome)).clicked() {
                                     self.tela = tela;
@@ -1858,7 +2351,8 @@ impl eframe::App for App {
         }
 
         // Rodapé contextual: progresso ou ações da seleção
-        if self.progresso.is_some() || !self.selecionados.is_empty() {
+        if self.progresso.is_some()
+            || (!self.modo_simples && !self.selecionados.is_empty()) {
             egui::TopBottomPanel::bottom("rodape")
                 .frame(egui::Frame::default().fill(FUNDO)
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)))
@@ -1961,6 +2455,8 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                     }
                     for (tela, nome, sigla) in TELAS {
+                        if !self.tela_visivel(tela) { continue; }
+                        let nome = self.nome_tela(tela, nome);
                         let ativo = self.tela == tela;
                         let largura_item = (largura_lateral - 44.0).max(36.0);
                         let (rect, resp) = ui.allocate_exact_size(

@@ -15,9 +15,14 @@ amarelo banana como único acento.
   arredondados e interruptores grandes. Abrir com dois cliques, sem
   instalar nada. Executável único, portátil. A janela reflui de
   1240×800 até 640×480 (lateral vira rail de ícones e depois chips).
-- **87 opções reais** organizadas por categoria, com busca no topo, caixa
-  de marcar por item/categoria/tela e interruptor por item. Marcar só
-  **seleciona**: nada muda antes da simulação.
+- **117 opções reais em duas abas, Windows (78) e Linux (39)** — cada aba
+  só com ajuste do seu sistema, nas mesmas categorias (privacidade, jogos
+  e desempenho, sistema e interface, rede, energia, limpeza e espaço,
+  atualizações, correções; o Windows tem ainda serviços). A aba do outro
+  sistema é só leitura: dá para ver tudo, selecionar e aplicar só na aba
+  do sistema que está rodando. Busca no topo, caixa de marcar por
+  item/categoria/tela e interruptor por item. Marcar só **seleciona**:
+  nada muda antes da simulação.
 - **6 presets em duas camadas** — Essencial, PC fraco, Gamer, Trabalho,
   Notebook e Privacidade máxima. Núcleo só com risco baixo, pré-marcado na
   simulação; extras de risco médio nunca vêm marcados, entram um a um com
@@ -40,16 +45,21 @@ amarelo banana como único acento.
   de gravar, o programa relê e só declara aplicado se confirmou. A saída
   de cada comando aparece no terminal enquanto ele roda, sem piscar
   janela de console, e leitura travada tem limite de tempo.
-- **45 instaladores pós-formatação** via **winget** (gerenciador oficial da
-  Microsoft): navegadores, comunicação, mídia, documentos, ferramentas e
-  jogos, com conferência do comando antes de instalar. Driver só pelo
-  caminho oficial (Windows Update e sites dos fabricantes) — nenhum
-  atualizador de driver genérico.
+- **Instaladores pós-formatação por sistema:** aba Windows com **45
+  programas via winget** (gerenciador oficial da Microsoft); aba Linux com
+  **36 aplicativos Flatpak do Flathub** (instalação do usuário, sem sudo)
+  e **15 ferramentas pelo gerenciador da distro** (apt, dnf, pacman ou
+  zypper, detectado pelo `/etc/os-release`, senha pedida pelo `pkexec`).
+  Navegadores, comunicação, mídia, criação, documentos, ferramentas e
+  jogos, com conferência do comando exato antes de instalar. Driver só
+  pelo caminho oficial (Windows Update e fabricantes no Windows; kernel e
+  repositório da distro no Linux) — nenhum atualizador de driver
+  genérico.
 - **Terminal também:** todos os comandos continuam disponíveis.
 
 ## Como baixar e usar
 
-A interface nova é a **v3.3.0**, ainda sem release publicada. Na aba
+A interface nova é a **v3.4.0**, ainda sem release publicada. Na aba
 **Releases** do repositório, o pacote disponível continua sendo o da
 versão **v3.2.0**:
 
@@ -72,7 +82,7 @@ versão **v3.2.0**:
   O instalador confere o SHA-256, instala em `~/.local/bin/bananaoptimizer`
   e cria atalho no menu de aplicativos. O último comando abre a interface
   gráfica. Se preferir o pacote portátil, baixe
-  `BananaOptimizer-linux-x86_64-v3.3.0.tar.gz` no
+  `BananaOptimizer-linux-x86_64-v3.4.0.tar.gz` no
   [site](https://bananaoptimizer.vercel.app/), abaixo do download do Windows.
 
 A interface abre no **modo simples**, feito para quem só quer limpar o
@@ -146,21 +156,56 @@ Listar, desativar e reativar programas que abrem ao ligar (maior ganho
 real de boot) e remover um a um apps pré-instalados da lista segura,
 sempre com confirmação.
 
-### Linux
-Animações do GNOME, mouse flat, modo escuro, busca sem provedores
-externos, TRIM semanal (fstrim.timer), limpeza de cache/miniaturas,
-enxugar journal, Flatpak sem uso, revisar autostart. Instaladores são
-recurso do Windows/winget; no Linux a tela indica o gerenciador da distro,
-sem fingir paridade.
+### Linux (aba própria, não é o Windows rodando no Linux)
+Catálogo só de Linux, nas mesmas categorias da aba Windows:
+
+- **Privacidade:** busca do GNOME sem provedores externos, não registrar
+  recentes, localização desligada, notificações escondidas na tela de
+  bloqueio, sem colar com o botão do meio, lixeira/temporários se
+  limpando sozinhos em 30 dias.
+- **Jogos e desempenho:** animações desligadas no GNOME e no KDE, mouse
+  sem aceleração (perfil flat), perfil de energia Desempenho
+  (power-profiles-daemon), indexação desligada (Tracker no GNOME, Baloo
+  no KDE), `vm.swappiness=10` e PipeWire com latência menor como extras
+  moderados com aviso.
+- **Sistema e interface:** modo escuro, porcentagem da bateria, sem canto
+  quente, janela nova no centro, sem sons de evento, toque para clicar,
+  Firefox e apps Electron nativos no Wayland, mais arquivos vigiados
+  (inotify) para programar.
+- **Energia e rede:** TRIM semanal do SSD (`fstrim.timer`), perfil de
+  energia Economia, BBR + fila fq como extra moderado, limpar cache de
+  DNS do systemd-resolved.
+- **Limpeza e espaço:** cache do usuário, miniaturas, cache de shaders
+  (Mesa/GPU), esvaziar a Lixeira, enxugar journal do sistema e do
+  usuário, runtimes Flatpak sem uso e cache/órfãos do gerenciador da
+  distro — sempre com prévia de tamanho.
+- **Atualizações e correções:** atualizar o sistema pela distro e os
+  Flatpaks pelo caminho oficial, reconstruir cache de fontes
+  (`fc-cache`) e reparar a instalação Flatpak do usuário.
+
+Item de GNOME diz "só GNOME" e falha com explicação se o schema não
+existir; item que pede administrador usa `pkexec` e mostra o comando
+antes; ajuste de kernel (`sysctl`) grava arquivo em `/etc/sysctl.d/` com
+backup do valor anterior e desfazer removendo. Sem `pkexec`, Flatpak ou
+power-profiles-daemon, o programa diz o que falta em vez de fingir
+sucesso. Os presets também têm núcleo Linux próprio (Essencial, Gamer,
+Trabalho, Notebook e Privacidade máxima mudam de verdade no Linux).
+
+No terminal, as abas viram opção: `lista --linux`, `lista --windows`,
+`instaladores --linux`, `instalar org.mozilla.firefox` (Flatpak),
+`instalar git` (distro). Instalar programa da aba do outro sistema é
+recusado com explicação.
 
 ## O que ele propositalmente NÃO faz
 
 Na interface, tela **Sobre e limites**; no terminal, `nao-faz`. Resumo:
 não desativa o Defender, não mata o serviço do Update/Store à força, não
-limpa registro em massa estilo CCleaner, não tem "limpador de RAM", não
-mexe em HPET/timers, não desfragmenta SSD, não apaga pagefile, não
-desativa serviço (só Manual), não atualiza driver por programa genérico e
-não tem botão "otimizar tudo" sem lista.
+limpa registro em massa estilo CCleaner, não tem "limpador de RAM" (nem
+no Linux: `swappiness=0` é mito recusado), não mexe em HPET/timers, não
+desfragmenta SSD, não apaga pagefile, não desativa serviço (só Manual;
+no Linux, só indexador conhecido é mascarado, com backup), não troca
+kernel nem usa flag mágica de boot, não atualiza driver por programa
+genérico e não tem botão "otimizar tudo" sem lista.
 
 ## Compilar do código
 

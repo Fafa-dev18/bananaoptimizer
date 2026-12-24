@@ -22,7 +22,7 @@ GITHUB_CHECKSUM_URL="https://github.com/Fafa-dev18/bananaoptimizer/releases/late
 
 # Pacote atual hospedado no site. Ele é o caminho de reserva enquanto a
 # release do GitHub ainda não traz o arquivo Linux com nome estável.
-SITE_VERSION="v3.3.0"
+SITE_VERSION="v3.4.0"
 SITE_PACKAGE_NAME="BananaOptimizer-linux-x86_64-${SITE_VERSION}.tar.gz"
 SITE_PACKAGE_URL="https://bananaoptimizer.vercel.app/downloads/${SITE_PACKAGE_NAME}"
 SITE_CHECKSUM_URL="${SITE_PACKAGE_URL}.sha256"

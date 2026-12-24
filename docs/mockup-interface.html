@@ -1,0 +1,32 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BananaOptimizer — mockup da interface</title><link rel="icon" href="../assets/icon.svg">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c0b0a;color:#f2efe9;font:15px/1.5 system-ui,sans-serif;padding:28px}
+.win{max-width:1180px;margin:auto;background:#161513;border:1px solid #35312b;border-radius:20px;overflow:hidden;box-shadow:0 30px 80px #0009}
+.bar{display:flex;align-items:center;gap:10px;padding:14px 18px;background:#1c1a17;border-bottom:1px solid #35312b}
+.dot{width:12px;height:12px;border-radius:50%}.r{background:#f07167}.y{background:#ebc33f}.g{background:#6fcf97}
+.logo{width:30px;height:30px;border-radius:8px}.bar b{letter-spacing:.02em}.bar span{color:#8a857b;font-size:13px}
+.body{display:grid;grid-template-columns:220px 1fr;min-height:640px}
+nav{background:#1c1a17;padding:18px 12px;border-right:1px solid #35312b}nav a{display:flex;gap:10px;color:#b8b2a7;text-decoration:none;padding:10px 12px;border-radius:11px}nav a.on{background:#2a2412;color:#ebc33f}
+main{padding:26px}h1{margin:0;font-size:30px;letter-spacing:-.02em}.sub{color:#b8b2a7;margin:6px 0 20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.card{background:#211f1c;border:1px solid #35312b;border-radius:16px;padding:16px;transition:.18s}.card:hover{border-color:#474238;transform:translateY(-2px)}
+.card small{color:#8a857b;text-transform:uppercase;letter-spacing:.08em;font-size:11px}.card b{display:block;font-size:17px;margin-top:4px}
+.preset b{font-size:16px}.preset p{color:#b8b2a7;font-size:13px;margin:6px 0 12px}
+.btn{background:#ebc33f;color:#1a1608;border:0;border-radius:11px;padding:10px 16px;font-weight:700;cursor:pointer}.btn:active{transform:scale(.97)}
+.term{background:#0c0b0a;border:1px solid #35312b;border-radius:16px;padding:16px;font:13px/1.7 ui-monospace,monospace;color:#d8d2c4;margin-top:16px}
+.term i{color:#ebc33f;font-style:normal}.term span{color:#7d786e}
+@media(max-width:760px){.body{grid-template-columns:1fr}nav{display:flex;overflow:auto;border-right:0}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body><div class="win">
+<div class="bar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><img class="logo" src="../assets/icon.svg" alt=""><b>BananaOptimizer</b><span>terminal limpo, sem complicação</span></div>
+<div class="body"><nav><a class="on" href="#">⌂ Início</a><a href="#">⬇ Instaladores</a><a href="#">⚙ Ajustes</a><a href="#">▦ Configuração</a><a href="#">↻ Atualizações</a><a href="#">✚ Correções</a><a href="#">⤺ Backup e desfazer</a><a href="#">ⓘ Sobre e limites</a></nav>
+<main><h1>Seu PC, sem complicação</h1><p class="sub">Escolha um conjunto pronto ou monte suas alterações. Nada muda antes da simulação.</p>
+<div class="grid"><div class="card"><small>Sistema</small><b>Windows 11</b></div><div class="card"><small>Memória</small><b>32 GB de RAM</b></div><div class="card"><small>Disco</small><b>412 GB livres no C:</b></div><div class="card"><small>Placa de vídeo</small><b>Radeon RX 580</b></div><div class="card"><small>Ajustes já ativos</small><b>18 de 87 opções</b></div></div>
+<h2>Conjuntos prontos</h2><div class="grid">
+<div class="card preset"><b>Essencial</b><p>O básico seguro para qualquer PC.</p><button class="btn">Ver e simular</button></div>
+<div class="card preset"><b>Gamer</b><p>Menos distração e atraso em jogo.</p><button class="btn">Ver e simular</button></div>
+<div class="card preset"><b>PC fraco</b><p>Respiro para hardware antigo.</p><button class="btn">Ver e simular</button></div>
+<div class="card preset"><b>Privacidade máxima</b><p>Menos coleta e propaganda.</p><button class="btn">Ver e simular</button></div></div>
+<div class="term"><span>00:03</span> <i>CMD</i> winget install --id Flow-Launcher.Flow-Launcher -e<br><span>00:05</span> <i>OK</i> simulação conferida — nada aplicado ainda</div>
+</main></div></div></body></html>
