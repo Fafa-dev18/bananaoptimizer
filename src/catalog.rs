@@ -1446,6 +1446,25 @@ mod tests {
     }
 
     #[test]
+    fn flag_admin_bate_com_a_acao() {
+        // HKLM/serviço/hibernação sem flag admin = falha "Access is
+        // denied" surpresa no lote. HKCU puro com flag admin = pede
+        // elevação à toa. A flag tem que bater com a ação.
+        for item in CATALOGO.iter().filter(|i| i.sistema == Sistema::Windows) {
+            match &item.acao {
+                Acao::Registro(valores) => {
+                    let hklm = valores.iter().any(|v| v.chave.starts_with("HKLM"));
+                    assert_eq!(item.admin, hklm,
+                        "{}: admin={} mas HKLM={}", item.id, item.admin, hklm);
+                }
+                Acao::ServicosManual(_) | Acao::HibernacaoOff | Acao::PausarUpdate
+                | Acao::OtimizarDisco => assert!(item.admin, "{} precisa admin", item.id),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
     fn instaladores_oficiais_sem_download_direto() {
         let mut vistos = HashSet::new();
         for inst in INSTALADORES {

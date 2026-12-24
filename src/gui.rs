@@ -1,4 +1,4 @@
-//! Interface gráfica (egui/eframe, glow) v3.4.0.
+//! Interface gráfica (egui/eframe, glow) v3.4.1.
 //! Identidade: a mesma do site — terminal limpo em grafite quente, amarelo
 //! banana como único acento, superfícies em camadas e cantos bem
 //! arredondados, no espírito de um app de desktop bem acabado. Motivo:
@@ -35,7 +35,6 @@ const TEXTO: Color32 = Color32::from_rgb(0xF2, 0xEF, 0xE9);
 const TEXTO2: Color32 = Color32::from_rgb(0xB8, 0xB2, 0xA7);
 const MUTED: Color32 = Color32::from_rgb(0x8A, 0x85, 0x7B);
 const ACENTO: Color32 = Color32::from_rgb(0xEB, 0xC3, 0x3F);
-const ACENTO_HOVER: Color32 = Color32::from_rgb(0xF5, 0xD7, 0x6B);
 const ACENTO_FUNDO: Color32 = Color32::from_rgb(0x2A, 0x24, 0x12);
 const SOBRE_ACENTO: Color32 = Color32::from_rgb(0x1A, 0x16, 0x08);
 const SUCESSO: Color32 = Color32::from_rgb(0x6F, 0xCF, 0x97);
@@ -45,11 +44,10 @@ const INFO: Color32 = Color32::from_rgb(0x8F, 0xA3, 0xBF);
 const TERM_FUNDO: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
 const TERM_TEXTO: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xC4);
 const TERM_DIM: Color32 = Color32::from_rgb(0x7D, 0x78, 0x6E);
-// Raios generosos e consistentes: é o que separa "janela de utilitário"
-// de app de desktop bem acabado. Cartão > controle > etiqueta.
-const RAIO_CARTAO: f32 = 16.0;
-const RAIO_CONTROLE: f32 = 11.0;
-const RAIO_JANELA: f32 = 18.0;
+// Raios aninhados: janela > cartão > controle, sem pill decorativa.
+const RAIO_CARTAO: f32 = 12.0;
+const RAIO_CONTROLE: f32 = 8.0;
+const RAIO_JANELA: f32 = 14.0;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tela {
@@ -407,6 +405,15 @@ impl App {
         self.simular_ids(pendentes, Some(def.id), ja_ativas, avisos);
     }
 
+    /// Reabre elevado e fecha esta instância. Erro vira resultado
+    /// visível, nunca silêncio.
+    fn reabrir_admin(&mut self, ctx: &egui::Context) {
+        match engine::reabrir_como_admin() {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.resultado = Some(e),
+        }
+    }
+
     fn aplicar_ids(&mut self, ids: Vec<&'static str>) {
         if self.ocupado || ids.is_empty() {
             return;
@@ -416,7 +423,10 @@ impl App {
         if !self.modo_simples { self.terminal_aberto = true; }
         self.cancelar.store(false, Ordering::SeqCst);
         let windows = engine::sistema_atual() == Sistema::Windows;
-        let total = ids.len() + usize::from(windows);
+        // Ponto de restauração é bônus, não item: fora do total e da
+        // contagem de falhas (sem elevação ele sempre "falhava" e
+        // inflava o número que a pessoa via).
+        let total = ids.len();
         self.progresso = Some(Progresso {
             titulo: "Aplicando alterações".into(),
             total,
@@ -435,7 +445,7 @@ impl App {
                 falhas: 0,
                 atual: String::new(),
             };
-            if windows {
+            if windows && engine::eh_admin() {
                 prog.atual = "ponto de restauração".into();
                 enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
                 let (tx2, ctx2) = (tx.clone(), ctx.clone());
@@ -444,19 +454,16 @@ impl App {
                     enviar(&tx2, &ctx2, Msg::Term(tag, texto));
                 };
                 match engine::criar_ponto_restauracao_com_eventos(&mut cb) {
-                    Ok(m) => {
-                        prog.ok += 1;
-                        enviar(&tx, &ctx, Msg::Term("OK", m));
-                    }
-                    Err(_) => {
-                        prog.falhas += 1;
-                        enviar(&tx, &ctx, Msg::Term("ERRO",
-                            "ponto de restauração não criado (sem permissão de administrador?); \
-                             o backup por item continua valendo".into()));
-                    }
+                    Ok(m) => enviar(&tx, &ctx, Msg::Term("OK", m)),
+                    Err(_) => enviar(&tx, &ctx, Msg::Term("AVISO",
+                        "ponto de restauração não criado (proteção do sistema desligada?); \
+                         o backup por item continua valendo".into())),
                 }
-                prog.feitos += 1;
                 enviar(&tx, &ctx, Msg::Progresso(prog.clone()));
+            } else if windows {
+                enviar(&tx, &ctx, Msg::Term("AVISO",
+                    "sem elevação: ponto de restauração pulado; o backup por item \
+                     continua valendo".into()));
             }
             let mut cancelado = false;
             for id in &ids {
@@ -702,8 +709,8 @@ impl App {
 // ---------- Tema e componentes ----------
 fn aplicar_tema(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-    style.spacing.button_padding = Vec2::new(16.0, 9.0);
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(16.0, 8.0);
     style.spacing.scroll.bar_width = 8.0;
     style.spacing.scroll.handle_min_length = 36.0;
     // Microinteração curta e nomeada: resposta rápida, sem bounce.
@@ -731,7 +738,6 @@ fn aplicar_tema(ctx: &egui::Context) {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXTO);
     v.widgets.hovered.bg_fill = ELEVADO;
-    let _ = ACENTO_HOVER; // reservado ao hover do CTA em revisão visual
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACENTO);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXTO);
     v.widgets.active.bg_fill = ACENTO_FUNDO;
@@ -748,18 +754,18 @@ fn aplicar_tema(ctx: &egui::Context) {
     }
     v.window_rounding = Rounding::same(RAIO_JANELA);
     v.window_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
-    // Profundidade suave, como folha flutuando sobre o conteúdo.
+    // Profundidade vem de superfície + hairline; sombra só separa a janela.
     v.window_shadow = egui::epaint::Shadow {
-        offset: Vec2::new(0.0, 18.0),
-        blur: 44.0,
+        offset: Vec2::new(0.0, 8.0),
+        blur: 24.0,
         spread: 0.0,
-        color: Color32::from_black_alpha(110),
+        color: Color32::from_black_alpha(80),
     };
     v.popup_shadow = egui::epaint::Shadow {
-        offset: Vec2::new(0.0, 10.0),
-        blur: 28.0,
+        offset: Vec2::new(0.0, 4.0),
+        blur: 16.0,
         spread: 0.0,
-        color: Color32::from_black_alpha(90),
+        color: Color32::from_black_alpha(70),
     };
     ctx.set_style(style);
 }
@@ -792,8 +798,7 @@ fn spinner_arco(ui: &mut egui::Ui) {
     ui.ctx().request_repaint();
 }
 
-/// Cartão padrão: superfície em camada, borda fina, canto generoso e
-/// sombra discreta. Um lugar só define o acabamento de todos os cartões.
+/// Cartão padrão: superfície quieta e hairline, sem sombra por cartão.
 fn cartao(selecionado: bool) -> egui::Frame {
     egui::Frame::default()
         .fill(if selecionado { ACENTO_FUNDO } else { SUPERFICIE })
@@ -802,50 +807,36 @@ fn cartao(selecionado: bool) -> egui::Frame {
             if selecionado { ACENTO } else { BORDA },
         ))
         .rounding(Rounding::same(RAIO_CARTAO))
-        .shadow(egui::epaint::Shadow {
-            offset: Vec2::new(0.0, 6.0),
-            blur: 18.0,
-            spread: 0.0,
-            color: Color32::from_black_alpha(46),
-        })
         .inner_margin(egui::Margin::same(16.0))
 }
 
+/// Meta quieta: ponto de status + texto, sem pill brilhante.
 fn etiqueta(ui: &mut egui::Ui, texto: &str, cor: Color32) {
-    egui::Frame::default()
-        .fill(SUPERFICIE)
-        .stroke(Stroke::new(1.0_f32, cor))
-        .rounding(Rounding::same(999.0))
-        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(texto).size(11.0).color(cor).strong());
-        });
+    ui.label(RichText::new(format!("\u{2022} {texto}")).size(11.0).color(cor));
+}
+
+fn botao(ui: &mut egui::Ui, texto: &str, habilitado: bool, principal: bool) -> egui::Response {
+    let (fundo, cor) = match (principal, habilitado) {
+        (true, true) => (ACENTO, SOBRE_ACENTO),
+        (true, false) => (ELEVADO, MUTED),
+        (false, _) => (ELEVADO, TEXTO),
+    };
+    let mut b = egui::Button::new(RichText::new(texto).size(14.0).color(cor).strong())
+        .fill(fundo)
+        .rounding(Rounding::same(RAIO_CONTROLE))
+        .min_size(Vec2::new(0.0, 40.0));
+    if !principal {
+        b = b.stroke(Stroke::new(1.0_f32, BORDA_FORTE));
+    }
+    ui.add_enabled(habilitado, b)
 }
 
 fn botao_principal(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::Response {
-    let (fundo, cor) = if habilitado {
-        (ACENTO, SOBRE_ACENTO)
-    } else {
-        (ELEVADO, MUTED)
-    };
-    ui.add_enabled(
-        habilitado,
-        egui::Button::new(RichText::new(texto).size(14.0).color(cor).strong())
-            .fill(fundo)
-            .rounding(Rounding::same(RAIO_CONTROLE))
-            .min_size(Vec2::new(0.0, 40.0)),
-    )
+    botao(ui, texto, habilitado, true)
 }
 
 fn botao_secundario(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::Response {
-    ui.add_enabled(
-        habilitado,
-        egui::Button::new(RichText::new(texto).size(14.0).color(TEXTO))
-            .fill(ELEVADO)
-            .stroke(Stroke::new(1.0_f32, BORDA_FORTE))
-            .rounding(Rounding::same(RAIO_CONTROLE))
-            .min_size(Vec2::new(0.0, 40.0)),
-    )
+    botao(ui, texto, habilitado, false)
 }
 
 /// Interruptor: ligado (amarelo) = selecionado; verde discreto = já aplicado.
@@ -908,14 +899,14 @@ fn grade<F: FnMut(&mut egui::Ui, usize, f32)>(ui: &mut egui::Ui, total: usize, l
 }
 
 fn cabecalho(ui: &mut egui::Ui, titulo: &str, subtitulo: &str) {
-    ui.label(RichText::new(titulo).size(27.0).strong().color(TEXTO));
-    ui.add_space(2.0);
+    ui.label(RichText::new(titulo).size(24.0).strong().color(TEXTO));
+    ui.add_space(4.0);
     ui.label(RichText::new(subtitulo).size(14.5).color(TEXTO2));
-    ui.add_space(18.0);
+    ui.add_space(16.0);
 }
 
 fn titulo_secao(ui: &mut egui::Ui, texto: &str) {
-    ui.label(RichText::new(texto).size(16.5).strong().color(TEXTO));
+    ui.label(RichText::new(texto).size(16.0).strong().color(TEXTO));
 }
 
 impl App {
@@ -2087,6 +2078,18 @@ impl App {
         let avisos = sim.avisos.clone();
         let mut fechar = false;
         let mut aplicar = false;
+        let mut reabrir = false;
+        // Itens que exigem elevação com o app aberto sem ela: avisar
+        // ANTES, com o caminho certo, em vez de falhar um por um.
+        let sem_elevacao = engine::sistema_atual() == Sistema::Windows
+            && self.eh_admin == Some(false);
+        let ids_admin: Vec<&'static str> = if sem_elevacao {
+            ids.iter().copied()
+                .filter(|id| catalog::buscar(id).map(|i| i.admin).unwrap_or(false))
+                .collect()
+        } else { Vec::new() };
+        let ids_sem_admin: Vec<&'static str> = ids.iter().copied()
+            .filter(|id| !ids_admin.contains(id)).collect();
         let mut alternar_extra: Option<&'static str> = None;
         let largura = (ctx.screen_rect().width() - 32.0).clamp(320.0, 760.0);
         egui::Window::new("Confira antes de aplicar")
@@ -2171,9 +2174,29 @@ impl App {
                         }
                     }
                 }
+                if !ids_admin.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(format!(
+                        "{} item(ns) desta lista precisa(m) de administrador e o \
+                         BananaOptimizer está aberto sem elevação — sem isso eles não \
+                         aplicam. Reabra como administrador (o Windows confirma uma vez) \
+                         ou aplique agora só os {} que não precisam.",
+                        ids_admin.len(), ids_sem_admin.len()))
+                        .size(13.0).color(AVISO));
+                }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if botao_principal(ui, if self.modo_simples { "Fazer agora" } else { "Aplicar agora" },
+                ui.horizontal_wrapped(|ui| {
+                    if !ids_admin.is_empty() {
+                        if botao_principal(ui, "Reabrir como administrador",
+                            !self.ocupado).clicked() {
+                            reabrir = true;
+                        }
+                        if botao_secundario(ui, &format!(
+                            "Aplicar só os {} sem administrador", ids_sem_admin.len()),
+                            !self.ocupado && !ids_sem_admin.is_empty()).clicked() {
+                            aplicar = true;
+                        }
+                    } else if botao_principal(ui, if self.modo_simples { "Fazer agora" } else { "Aplicar agora" },
                         !self.ocupado).clicked() {
                         aplicar = true;
                     }
@@ -2196,8 +2219,12 @@ impl App {
             self.simular_ids(novos, preset_id, ja_ativas, avisos);
         } else if fechar {
             self.simulacao = None;
+        } else if reabrir {
+            self.reabrir_admin(ctx);
         } else if aplicar {
-            self.aplicar_ids(ids);
+            // Com itens admin sem elevação, o botão secundário aplica
+            // só os que não precisam; sem esse caso, ids inteiros.
+            self.aplicar_ids(if ids_admin.is_empty() { ids } else { ids_sem_admin });
         }
     }
 
@@ -2319,6 +2346,11 @@ impl eframe::App for App {
                         if !self.modo_simples && largura >= 820.0
                             && self.eh_admin == Some(true) {
                             etiqueta(ui, "administrador", ACENTO);
+                        }
+                        if engine::sistema_atual() == Sistema::Windows
+                            && self.eh_admin == Some(false)
+                            && botao_secundario(ui, "Reabrir como administrador", !self.ocupado).clicked() {
+                            self.reabrir_admin(ctx);
                         }
                         if !self.modo_simples && largura >= 820.0
                             && !self.backup_cache.is_empty() {
@@ -2451,7 +2483,7 @@ impl eframe::App for App {
                     .show(ui, |ui| {
                     ui.set_min_height((ui.available_height() - 20.0).max(0.0));
                     if !rail {
-                        ui.label(RichText::new("MENU").size(10.5).color(MUTED).strong());
+                        ui.label(RichText::new("Menu").size(10.5).color(MUTED).strong());
                         ui.add_space(6.0);
                     }
                     for (tela, nome, sigla) in TELAS {

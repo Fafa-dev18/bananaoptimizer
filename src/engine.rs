@@ -176,7 +176,7 @@ fn rodar_ev(programa: &str, args: &[&str], cb: Callback, mostrar: bool) -> Resul
             Err(if msg.is_empty() {
                 format!("{programa} falhou sem mensagem")
             } else {
-                msg
+                traduzir_erro(&msg)
             })
         }
         Err(e) => Err(format!("não consegui esperar {programa}: {e}")),
@@ -201,12 +201,6 @@ fn ler_linhas<R: std::io::Read>(fonte: R, eh_erro: bool, tx: mpsc::Sender<(bool,
             }
         }
     }
-}
-
-/// Roda um comando mostrando no terminal (uso de quem chama o motor).
-#[allow(dead_code)]
-pub fn rodar_com_eventos(programa: &str, args: &[&str], cb: Callback) -> Result<String, String> {
-    rodar_ev(programa, args, cb, true)
 }
 
 // ---------- Registro do Windows ----------
@@ -806,6 +800,7 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
     if !compativel(item) {
         return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
     }
+    exigir_elevacao(item)?;
     let mut store = backup::load();
     let mut feito = Vec::new();
     // Regra: o backup é gravado em disco ANTES da primeira mudança.
@@ -1260,6 +1255,7 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
     if !compativel(item) {
         return Err(format!("{} é item de {}", item.nome, item.sistema.rotulo()));
     }
+    exigir_elevacao(item)?;
     if !matches!(item.acao, Acao::Limpeza(_)) && !tem_backup(item) {
         return Ok(vec!["sem backup deste item, nada a desfazer".into()]);
     }
@@ -2053,6 +2049,20 @@ mod tests {
     }
 
     #[test]
+    fn erro_de_acesso_negado_vira_pt_br() {
+        let t = traduzir_erro("ERROR: Access is denied.");
+        assert!(t.contains("administrador"), "{t}");
+        assert_eq!(traduzir_erro("outro erro"), "outro erro");
+    }
+
+    #[test]
+    fn caminho_powershell_escapa_aspa_e_espaco() {
+        assert_eq!(caminho_powershell(r"C:\Pasta com espaço\BananaOptimizer.exe"),
+            r"'C:\Pasta com espaço\BananaOptimizer.exe'");
+        assert_eq!(caminho_powershell(r"C:\d'Artagnan\app.exe"), r"'C:\d''Artagnan\app.exe'");
+    }
+
+    #[test]
     fn data_iso_formato_e_ordem() {
         let hoje = data_iso(0);
         let depois = data_iso(35);
@@ -2062,8 +2072,61 @@ mod tests {
     }
 }
 
+
+/// Erro cru do Windows em inglês vira explicação em pt-BR. "Access is
+/// denied" sozinho fazia parecer que o programa quebrou; na prática é
+/// quase sempre falta de elevação (HKLM/serviço sem administrador).
+pub fn traduzir_erro(msg: &str) -> String {
+    let baixo = msg.to_lowercase();
+    if baixo.contains("access is denied") || baixo.contains("acesso negado")
+        || baixo.contains("access denied") || baixo.contains("requires elevation")
+        || baixo.contains("requer eleva") {
+        return format!("acesso negado pelo Windows — este ajuste precisa do             BananaOptimizer aberto como administrador (botão \u{201c}Reabrir como             administrador\u{201d}). Detalhe do sistema: {}", msg.trim());
+    }
+    msg.to_string()
+}
+
+/// Pré-voo de elevação: item de administrador no Windows sem elevação
+/// falha ANTES de gravar backup ou mexer em qualquer coisa, com o
+/// caminho certo — em vez de falhar um por um no meio do lote com
+/// "Access is denied". No Linux, item admin pede senha via pkexec.
+fn exigir_elevacao(item: &Item) -> Result<(), String> {
+    if item.admin && sistema_atual() == Sistema::Windows && !eh_admin() {
+        return Err(format!(
+            "\u{201c}{}\u{201d} precisa de administrador e o BananaOptimizer está aberto              sem elevação — nada foi alterado neste item. Use o botão              \u{201c}Reabrir como administrador\u{201d} (o Windows pede confirmação uma vez)              e aplique de novo.", item.nome));
+    }
+    Ok(())
+}
+
+fn caminho_powershell(caminho: &str) -> String {
+    // Aspas simples do PowerShell: dobra a aspa interna.
+    format!("'{}'", caminho.replace('\'', "''"))
+}
+
+/// Reabre o próprio executável elevado (UAC uma vez). Quem chama deve
+/// encerrar esta instância em seguida para não ficar duas janelas.
+pub fn reabrir_como_admin() -> Result<(), String> {
+    if sistema_atual() != Sistema::Windows {
+        return Err("no Linux a senha é pedida item a item pelo pkexec".into());
+    }
+    if eh_admin() {
+        return Err("já está aberto como administrador".into());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("não achei o próprio executável: {e}"))?;
+    let script = format!(
+        "Start-Process -FilePath {} -Verb RunAs",
+        caminho_powershell(&exe.to_string_lossy()));
+    rodar("powershell", &["-NoProfile", "-Command", &script]).map(|_| ())
+        .map_err(|_| "o Windows não elevou (confirmação recusada ou cancelada);                       continua sem administrador".to_string())
+}
+
 /// Está rodando como administrador? (Windows: net session; Linux: uid 0)
 pub fn eh_admin() -> bool {
+    // Cache: a conferência abre um PowerShell; sem cache, lote com
+    // vários itens admin pagava isso um por um.
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
     if sistema_atual() == Sistema::Windows {
         // net session falha com o serviço Server desligado; o token do
         // processo é a fonte certa para "estou elevado?".
@@ -2081,6 +2144,7 @@ pub fn eh_admin() -> bool {
             })
             .unwrap_or(false)
     }
+    })
 }
 
 /// Resumo honesto do sistema para a tela inicial: (sistema, memória, disco).
