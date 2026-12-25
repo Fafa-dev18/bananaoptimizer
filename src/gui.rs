@@ -1,8 +1,8 @@
-//! Interface gráfica (egui/eframe, glow) v3.4.1.
-//! Identidade: a mesma do site — terminal limpo em grafite quente, amarelo
-//! banana como único acento, superfícies em camadas e cantos bem
-//! arredondados, no espírito de um app de desktop bem acabado. Motivo:
-//! arco crescente geométrico (logo, spinner, seleção).
+//! Interface gráfica (egui/eframe, glow) v3.4.2.
+//! Identidade: a do Luiz (portfólio) — grafite quase preto, superfícies
+//! em camadas e lima como único acento; a assinatura do programa é o
+//! arco crescente da banana (logo, spinner, seleção) nesse lima, sem
+//! verde genérico, glow nem degradê.
 //! Organização estilo utilitário pós-formatação: Início (presets),
 //! Instaladores, Ajustes, Configuração, Atualizações, Correções,
 //! Backup e Sobre — com terminal ao vivo mostrando cada comando real.
@@ -24,26 +24,31 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-// ---------- Paleta grafite quente + banana ----------
-const FUNDO: Color32 = Color32::from_rgb(0x16, 0x15, 0x13);
-const LATERAL: Color32 = Color32::from_rgb(0x1C, 0x1A, 0x17);
-const SUPERFICIE: Color32 = Color32::from_rgb(0x21, 0x1F, 0x1C);
-const ELEVADO: Color32 = Color32::from_rgb(0x2B, 0x28, 0x23);
-const BORDA: Color32 = Color32::from_rgb(0x35, 0x31, 0x2B);
-const BORDA_FORTE: Color32 = Color32::from_rgb(0x47, 0x42, 0x38);
-const TEXTO: Color32 = Color32::from_rgb(0xF2, 0xEF, 0xE9);
-const TEXTO2: Color32 = Color32::from_rgb(0xB8, 0xB2, 0xA7);
-const MUTED: Color32 = Color32::from_rgb(0x8A, 0x85, 0x7B);
-const ACENTO: Color32 = Color32::from_rgb(0xEB, 0xC3, 0x3F);
-const ACENTO_FUNDO: Color32 = Color32::from_rgb(0x2A, 0x24, 0x12);
-const SOBRE_ACENTO: Color32 = Color32::from_rgb(0x1A, 0x16, 0x08);
+// ---------- Paleta do Luiz: grafite + lima ----------
+// Mesmos valores do portfólio dele; o resto é rampa neutra derivada.
+// 60 base grafite, 30 superfícies/bordas, 10 lima (ação e seleção).
+const FUNDO: Color32 = Color32::from_rgb(0x0C, 0x0D, 0x0C);
+const LATERAL: Color32 = Color32::from_rgb(0x11, 0x12, 0x11);
+const SUPERFICIE: Color32 = Color32::from_rgb(0x14, 0x16, 0x14);
+const ELEVADO: Color32 = Color32::from_rgb(0x1A, 0x1C, 0x19);
+const BORDA: Color32 = Color32::from_rgb(0x26, 0x28, 0x24);
+const BORDA_FORTE: Color32 = Color32::from_rgb(0x3A, 0x3D, 0x36);
+const TEXTO: Color32 = Color32::from_rgb(0xF2, 0xF3, 0xEE);
+const TEXTO2: Color32 = Color32::from_rgb(0xB9, 0xBC, 0xB2);
+const MUTED: Color32 = Color32::from_rgb(0x8B, 0x8F, 0x85);
+const ACENTO: Color32 = Color32::from_rgb(0xB7, 0xD9, 0x4E);
+const ACENTO_HOVER: Color32 = Color32::from_rgb(0xC9, 0xEC, 0x63);
+const ACENTO_FUNDO: Color32 = Color32::from_rgb(0x23, 0x2D, 0x14);
+const SOBRE_ACENTO: Color32 = Color32::from_rgb(0x14, 0x1A, 0x0A);
+// Semânticas contidas na paleta: sucesso é menta (não confunde com o
+// lima da ação), aviso âmbar, erro vermelho suave, info cinza-azulado.
 const SUCESSO: Color32 = Color32::from_rgb(0x6F, 0xCF, 0x97);
 const AVISO: Color32 = Color32::from_rgb(0xE8, 0x93, 0x3A);
 const ERRO: Color32 = Color32::from_rgb(0xF0, 0x71, 0x67);
-const INFO: Color32 = Color32::from_rgb(0x8F, 0xA3, 0xBF);
-const TERM_FUNDO: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
-const TERM_TEXTO: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xC4);
-const TERM_DIM: Color32 = Color32::from_rgb(0x7D, 0x78, 0x6E);
+const INFO: Color32 = Color32::from_rgb(0x9A, 0xAD, 0xC4);
+const TERM_FUNDO: Color32 = Color32::from_rgb(0x08, 0x09, 0x08);
+const TERM_TEXTO: Color32 = Color32::from_rgb(0xDF, 0xE2, 0xD8);
+const TERM_DIM: Color32 = Color32::from_rgb(0x7C, 0x80, 0x76);
 // Raios aninhados: janela > cartão > controle, sem pill decorativa.
 const RAIO_CARTAO: f32 = 12.0;
 const RAIO_CONTROLE: f32 = 8.0;
@@ -510,11 +515,18 @@ impl App {
             enviar(&tx, &ctx, Msg::Term("FIM", format!(
                 "aplicação encerrada: {} ok, {} falha(s){}",
                 prog.ok, prog.falhas, if cancelado { ", cancelada no meio" } else { "" })));
+            let guia_admin = if prog.falhas > 0 && windows && !engine::eh_admin() {
+                " Parte das falhas costuma ser falta de administrador: use o botão \
+                 \u{201c}Reabrir como administrador\u{201d} no topo e tente de novo."
+            } else {
+                ""
+            };
             enviar(&tx, &ctx, Msg::Fim(
                 format!(
-                    "Pronto: {} item(ns) aplicado(s), {} falha(s). Backup em {}. \
-                     A seleção foi mantida; limpe quando quiser.",
-                    prog.ok, prog.falhas, backup::backup_path().display()),
+                    "{}: {} item(ns) aplicado(s), {} falha(s). Backup em {}. \
+                     A seleção foi mantida; limpe quando quiser.{}",
+                    if prog.falhas == 0 { "Pronto" } else { "Terminou com falhas" },
+                    prog.ok, prog.falhas, backup::backup_path().display(), guia_admin),
                 true, false));
         });
     }
@@ -641,6 +653,30 @@ impl App {
         });
     }
 
+    /// Ação pontual em segundo plano (Configuração): roda fora da UI,
+    /// mostra no terminal se pedido e recarrega as listas no fim.
+    /// Erro vira a própria mensagem de resultado, nunca silêncio.
+    fn executar_em_segundo_plano<F>(&mut self, terminal: bool, f: F)
+    where
+        F: FnOnce(engine::Callback) -> Result<String, String> + Send + 'static,
+    {
+        self.ocupado = true;
+        if terminal {
+            self.terminal_aberto = true;
+        }
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let (tx2, ctx2) = (tx.clone(), ctx.clone());
+            let mut cb = move |ev: Evento| {
+                let (tag, texto) = tag_evento(ev);
+                enviar(&tx2, &ctx2, Msg::Term(tag, texto));
+            };
+            let msg = f(&mut cb).unwrap_or_else(|e| format!("Falhou: {e}"));
+            enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
+            enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+        });
+    }
+
     fn tratar_mensagens(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -738,7 +774,7 @@ fn aplicar_tema(ctx: &egui::Context) {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDA_FORTE);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXTO);
     v.widgets.hovered.bg_fill = ELEVADO;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACENTO);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACENTO_HOVER);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXTO);
     v.widgets.active.bg_fill = ACENTO_FUNDO;
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACENTO);
@@ -839,7 +875,7 @@ fn botao_secundario(ui: &mut egui::Ui, texto: &str, habilitado: bool) -> egui::R
     botao(ui, texto, habilitado, false)
 }
 
-/// Interruptor: ligado (amarelo) = selecionado; verde discreto = já aplicado.
+/// Interruptor: ligado (lima) = selecionado; menta discreta = já aplicado.
 fn interruptor(ui: &mut egui::Ui, id: &'static str, ligado: bool, ja_aplicado: bool, habilitado: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(50.0, 29.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
@@ -848,7 +884,7 @@ fn interruptor(ui: &mut egui::Ui, id: &'static str, ligado: bool, ja_aplicado: b
         let trilho = if ligado {
             ACENTO
         } else if ja_aplicado {
-            Color32::from_rgb(0x2E, 0x44, 0x36)
+            Color32::from_rgb(0x24, 0x38, 0x2C)
         } else {
             BORDA_FORTE
         };
@@ -1013,9 +1049,8 @@ impl App {
             return;
         }
         let mut categoria_atual = "";
-        let mut i = 0;
-        while i < itens.len() {
-            let item = itens[i];
+        for item in &itens {
+            let item = *item;
             if agrupar && item.categoria != categoria_atual {
                 categoria_atual = item.categoria;
                 let da_categoria: Vec<&'static Item> = itens.iter()
@@ -1041,10 +1076,50 @@ impl App {
                         format!("{} itens — só leitura nesta aba", da_categoria.len())
                     }).size(11.0).color(MUTED));
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
             self.cartao_item(ui, item, permitir_selecao);
-            i += 1;
+        }
+    }
+
+    /// Primeiro passo no Windows, antes de qualquer escolha: sem
+    /// administrador o sistema bloqueia a maioria das otimizações, e
+    /// a pessoa leiga precisa saber disso antes de tentar, não depois
+    /// de ver falha. Com elevação, uma linha quieta confirma.
+    fn faixa_admin(&mut self, ui: &mut egui::Ui) {
+        if engine::sistema_atual() != Sistema::Windows {
+            return;
+        }
+        match self.eh_admin {
+            Some(false) => {
+                egui::Frame::default().fill(ACENTO_FUNDO)
+                    .stroke(Stroke::new(1.0_f32, ACENTO))
+                    .rounding(Rounding::same(RAIO_CARTAO))
+                    .inner_margin(egui::Margin::same(16.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Primeiro passo: abra como administrador")
+                            .size(16.0).strong().color(TEXTO));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(
+                            "Sem administrador, o Windows bloqueia a maioria das otimizações: \
+                             elas falham ou simplesmente não pegam. Toque no botão, confirme \
+                             o aviso do Windows uma vez, e aí sim escolha o que fazer. \
+                             Limpar lixo temporário funciona sem isso.")
+                            .size(13.0).color(TEXTO2));
+                        ui.add_space(12.0);
+                        if botao_principal(ui, "Reabrir como administrador",
+                            !self.ocupado).clicked() {
+                            self.reabrir_admin(ui.ctx());
+                        }
+                    });
+                ui.add_space(16.0);
+            }
+            Some(true) => {
+                etiqueta(ui, "aberto como administrador — as otimizações conseguem aplicar",
+                    SUCESSO);
+                ui.add_space(12.0);
+            }
+            None => {}
         }
     }
 
@@ -1055,6 +1130,7 @@ impl App {
         }
         cabecalho(ui, "Seu PC, sem complicação",
             "Escolha um conjunto pronto ou monte suas alterações em Ajustes. Nada muda antes da simulação.");
+        self.faixa_admin(ui);
         let (so, mem, disco, gpu) = self.info.clone()
             .unwrap_or_else(|| ("Detectando…".into(), "…".into(), "…".into(), "…".into()));
         let aplicadas = self.estados.values().filter(|v| **v == Some(true)).count();
@@ -1071,8 +1147,7 @@ impl App {
         ];
         grade(ui, stats.len(), 200.0, |ui, i, _| {
             let (rotulo, valor) = &stats[i];
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
+            cartao(false).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width() - 24.0);
                     ui.label(RichText::new(*rotulo).size(11.0).color(MUTED).strong());
@@ -1112,10 +1187,9 @@ impl App {
         let mut abrir: Option<&'static catalog::Preset> = None;
         grade(ui, cartoes.len(), 280.0, |ui, i, _| {
             let c = &cartoes[i];
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+            cartao(false).inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width() - 28.0);
+                    ui.set_min_width(ui.available_width() - 32.0);
                     ui.label(RichText::new(c.def.nome).size(15.0).strong().color(TEXTO));
                     ui.label(RichText::new(c.def.promessa).size(13.0).color(TEXTO2));
                     ui.label(RichText::new(c.def.para_quem).size(11.0).color(MUTED));
@@ -1131,7 +1205,7 @@ impl App {
                         if c.admin { etiqueta(ui, "pede administrador", AVISO); }
                         if c.relogar { etiqueta(ui, "pode pedir relogar", INFO); }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if botao_principal(ui, "Ver e simular", !self.ocupado && !self.simulando).clicked() {
                         abrir = Some(c.def);
                     }
@@ -1140,8 +1214,7 @@ impl App {
         if let Some(def) = abrir {
             self.abrir_preset(def);
         }
-        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+        cartao(false).inner_margin(egui::Margin::same(16.0))
             .show(ui, |ui| {
                 ui.label(RichText::new("Como ele trabalha").size(15.0).strong().color(TEXTO));
                 ui.label(RichText::new(
@@ -1158,6 +1231,7 @@ impl App {
     fn tela_inicio_simples(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "O que você quer fazer?",
             "Escolha uma opção. Antes de mudar qualquer coisa, você vê o que vai acontecer e confirma.");
+        self.faixa_admin(ui);
         // (título, explicação em linguagem comum, rodapé honesto, ação)
         // ação: 0 = limpar lixo, 1 = preset essencial, 2 = preset pc-fraco
         let acoes: [(&str, &str, &str, u8); 3] = [
@@ -1182,12 +1256,11 @@ impl App {
         let mut escolhida: Option<u8> = None;
         grade(ui, acoes.len(), 280.0, |ui, i, _| {
             let (titulo, texto, rodape, acao) = acoes[i];
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(18.0))
+            cartao(false).inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width() - 36.0);
+                    ui.set_min_width(ui.available_width() - 32.0);
                     ui.label(RichText::new(titulo).size(19.0).strong().color(TEXTO));
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.label(RichText::new(texto).size(14.5).color(TEXTO2));
                     ui.add_space(8.0);
                     ui.label(RichText::new(rodape).size(12.0).color(MUTED));
@@ -1204,16 +1277,16 @@ impl App {
             Some(2) => { if let Some(def) = catalog::preset_def("pc-fraco") { self.abrir_preset(def); } }
             _ => {}
         }
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         if let Some((so, mem, disco, _gpu)) = &self.info {
             ui.label(RichText::new(format!("Este PC: {so} \u{b7} memória {mem} \u{b7} disco {disco}"))
                 .size(12.5).color(MUTED));
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
         if botao_secundario(ui, "Quero ver todas as opções (modo avançado)", true).clicked() {
             self.modo_simples = false;
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.label(RichText::new(
             "Tudo acontece neste PC, sem conta e sem enviar seus dados.")
             .size(12.5).color(MUTED));
@@ -1261,10 +1334,9 @@ impl App {
         let neste_pc = self.aba_ajustes == engine::sistema_atual();
         let total_aba = catalog::CATALOGO.iter()
             .filter(|i| i.sistema == self.aba_ajustes).count();
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if !neste_pc {
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+            cartao(false).inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(format!(
                         "Você está vendo a aba {}. Neste PC roda {}: dá para ler tudo, \
@@ -1294,7 +1366,7 @@ impl App {
                 self.simular_selecionados();
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(self.categoria.is_none(), "Todas").clicked() {
                 self.categoria = None;
@@ -1346,8 +1418,7 @@ impl App {
     }
 
     fn nota_outro_sistema(ui: &mut egui::Ui, aba: Sistema) {
-        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+        cartao(false).inner_margin(egui::Margin::same(16.0))
             .show(ui, |ui| {
                 ui.label(RichText::new(format!(
                     "Você está vendo a aba {}. Neste PC roda {}: a lista é só referência, \
@@ -1355,7 +1426,7 @@ impl App {
                     aba.rotulo(), engine::sistema_atual().rotulo()))
                     .size(13.0).color(TEXTO2));
             });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
     }
 
     fn tela_instaladores_linux(&mut self, ui: &mut egui::Ui) {
@@ -1392,7 +1463,7 @@ impl App {
                 }
                 Some((false, _)) => {
                     egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(16.0))
                         .show(ui, |ui| {
                             ui.label(RichText::new("Flatpak não encontrado neste PC")
                                 .size(15.0).strong().color(AVISO));
@@ -1451,7 +1522,7 @@ impl App {
             let ja = instalados.contains(inst.id);
             let selecionado = self.inst_sel_linux.contains(inst.id);
             cartao(selecionado)
-                .inner_margin(egui::Margin::same(14.0))
+                .inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let mut marcado = selecionado;
@@ -1478,10 +1549,10 @@ impl App {
                         });
                     });
                 });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
         // Pela distro
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         titulo_secao(ui, "Pela distro (gerenciador oficial)");
         ui.label(RichText::new(if neste_pc {
             format!("Ferramenta de sistema pelo {}: pede senha de administrador (pkexec) \
@@ -1497,7 +1568,7 @@ impl App {
             let ja = neste_pc && engine::pacote_distro_ja_instalado(pacote.id);
             let selecionado = self.inst_sel_linux.contains(pacote.id);
             cartao(selecionado)
-                .inner_margin(egui::Margin::same(14.0))
+                .inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let mut marcado = selecionado;
@@ -1538,10 +1609,10 @@ impl App {
                         });
                     });
                 });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
         // Drivers no Linux: kernel + distro, nunca atualizador genérico.
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         titulo_secao(ui, "Drivers");
         ui.label(RichText::new(
             "No Linux, driver vem do kernel e do repositório da distro — nunca de \
@@ -1553,8 +1624,7 @@ impl App {
 
     fn tela_instaladores_windows(&mut self, ui: &mut egui::Ui) {
         if engine::sistema_atual() != Sistema::Windows {
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+            cartao(false).inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(
                         "Você está vendo a aba Windows. Neste PC roda Linux: a lista abaixo é só \
@@ -1562,7 +1632,7 @@ impl App {
                          (Flathub) e gerenciador da sua distro, o caminho oficial.")
                         .size(13.0).color(TEXTO2));
                 });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         } else {
             if self.winget.is_none() && !self.winget_carregando {
                 self.winget_carregando = true;
@@ -1591,7 +1661,7 @@ impl App {
                 }
                 Some((false, _)) => {
                     egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                        .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(16.0))
                         .show(ui, |ui| {
                             ui.label(RichText::new("winget não encontrado neste PC").size(15.0).strong().color(AVISO));
                             ui.label(RichText::new(
@@ -1640,7 +1710,7 @@ impl App {
             let ja = instalados.contains(inst.id);
             let selecionado = self.inst_sel.contains(inst.id);
             cartao(selecionado)
-                .inner_margin(egui::Margin::same(14.0))
+                .inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let mut marcado = selecionado;
@@ -1667,17 +1737,17 @@ impl App {
                         });
                     });
                 });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
         // Drivers: só caminho oficial.
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         titulo_secao(ui, "Drivers");
         ui.label(RichText::new(
             "Driver se baixa do fabricante ou pelo Windows Update — nunca de \"atualizador de driver\" \
              genérico, que troca driver bom por errado e é porta de entrada de propaganda/malware. \
              Por isso aqui só há atalhos oficiais, sem download por dentro do programa.")
             .size(13.0).color(TEXTO2));
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.hyperlink_to("Windows Update (Configurações)", "ms-settings:windowsupdate");
             ui.hyperlink_to("NVIDIA — drivers oficiais", "https://www.nvidia.com/en-us/drivers/");
@@ -1717,8 +1787,7 @@ impl App {
                 }
                 Ok(lista) => {
                     for (nome, detalhe) in lista {
-                        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
+                        cartao(false).inner_margin(egui::Margin::same(12.0))
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {
                                     ui.vertical(|ui| {
@@ -1728,25 +1797,14 @@ impl App {
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                         if botao_secundario(ui, "Não iniciar com o PC", !self.ocupado).clicked() {
-                                            self.ocupado = true;
-                                            self.terminal_aberto = true;
-                                            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-                                            std::thread::spawn(move || {
-                                                let (tx2, ctx2) = (tx.clone(), ctx.clone());
-                                                let mut cb = move |ev: Evento| {
-                                                    let (tag, texto) = tag_evento(ev);
-                                                    enviar(&tx2, &ctx2, Msg::Term(tag, texto));
-                                                };
-                                                let msg = engine::inicializacao_desativar_com_eventos(&nome, &mut cb)
-                                                    .unwrap_or_else(|e| format!("Falhou: {e}"));
-                                                enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
-                                                enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                                            self.executar_em_segundo_plano(true, move |cb| {
+                                                engine::inicializacao_desativar_com_eventos(&nome, cb)
                                             });
                                         }
                                     });
                                 });
                             });
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                     }
                 }
             }
@@ -1755,19 +1813,14 @@ impl App {
                 .filter_map(|k| k.strip_prefix("startup:").map(|s| s.to_string()))
                 .collect();
             if !guardados.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new("Desativados por aqui (dá para reativar)").size(13.0).strong().color(TEXTO));
                 for nome in guardados {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&nome).size(13.0).color(TEXTO2));
                         if ui.add_enabled(!self.ocupado, egui::Button::new("Reativar").small()).clicked() {
-                            self.ocupado = true;
-                            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-                            std::thread::spawn(move || {
-                                let msg = engine::inicializacao_ativar(&nome)
-                                    .unwrap_or_else(|e| format!("Falhou: {e}"));
-                                enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
-                                enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                            self.executar_em_segundo_plano(false, move |_| {
+                                engine::inicializacao_ativar(&nome)
                             });
                         }
                     });
@@ -1787,7 +1840,7 @@ impl App {
             .copied().collect();
         self.lista_itens(ui, itens, true, true);
         if engine::sistema_atual() == Sistema::Windows {
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             titulo_secao(ui, "Apps pré-instalados removíveis (debloat)");
             ui.label(RichText::new(
                 "Remover é risco médio: para voltar, só reinstalando pela Microsoft Store. Um a um, sem lista cega.")
@@ -1816,8 +1869,7 @@ impl App {
                     }
                     Ok(lista) => {
                         for (pacote, nome) in lista {
-                            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
+                            cartao(false).inner_margin(egui::Margin::same(12.0))
                                 .show(ui, |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.vertical(|ui| {
@@ -1828,19 +1880,8 @@ impl App {
                                             if self.confirmar_remover == Some(pacote) {
                                                 if botao_principal(ui, "Remover de verdade", !self.ocupado).clicked() {
                                                     self.confirmar_remover = None;
-                                                    self.ocupado = true;
-                                                    self.terminal_aberto = true;
-                                                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-                                                    std::thread::spawn(move || {
-                                                        let (tx2, ctx2) = (tx.clone(), ctx.clone());
-                                                        let mut cb = move |ev: Evento| {
-                                                            let (tag, texto) = tag_evento(ev);
-                                                            enviar(&tx2, &ctx2, Msg::Term(tag, texto));
-                                                        };
-                                                        let msg = engine::debloat_remover_com_eventos(pacote, &mut cb)
-                                                            .unwrap_or_else(|e| format!("Falhou: {e}"));
-                                                        enviar(&tx, &ctx, Msg::Term("OK", msg.clone()));
-                                                        enviar(&tx, &ctx, Msg::Fim(msg, false, true));
+                                                    self.executar_em_segundo_plano(true, move |cb| {
+                                                        engine::debloat_remover_com_eventos(pacote, cb)
                                                     });
                                                 }
                                                 if ui.small_button("Cancelar").clicked() {
@@ -1852,7 +1893,7 @@ impl App {
                                         });
                                     });
                                 });
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                         }
                     }
                 }
@@ -1865,7 +1906,7 @@ impl App {
             cabecalho(ui, "Atualizações",
                 "Pausar com prazo e política oficial — nunca matar serviço no escuro.");
             egui::Frame::default().fill(ACENTO_FUNDO).stroke(Stroke::new(1.0_f32, AVISO))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new("Aviso importante").size(15.0).strong().color(AVISO));
                     ui.label(RichText::new(
@@ -1910,7 +1951,7 @@ impl App {
                  não tweak de desempenho — e dizemos isso.")
                 .size(13.0).color(TEXTO2));
         }
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         let itens: Vec<&'static Item> = self.compativeis.iter()
             .filter(|i| i.categoria == "Correções" || i.id == "limpeza-update-cache")
             .copied().collect();
@@ -1920,8 +1961,7 @@ impl App {
     fn tela_backup(&mut self, ui: &mut egui::Ui) {
         cabecalho(ui, "Backup e desfazer",
             "Cada aplicação guarda o estado anterior antes de mudar qualquer coisa.");
-        egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-            .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(14.0))
+        cartao(false).inner_margin(egui::Margin::same(16.0))
             .show(ui, |ui| {
                 ui.label(RichText::new(format!("Arquivo: {}", backup::backup_path().display()))
                     .size(13.0).color(TEXTO2));
@@ -1951,9 +1991,9 @@ impl App {
             } else if botao_secundario(ui, "Desfazer tudo", !self.ocupado).clicked() {
                 self.confirmar_desfazer_tudo = true;
             }
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             titulo_secao(ui, "Registros guardados");
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             for (chave, valor) in &self.backup_cache {
                 ui.label(RichText::new(format!("{chave} = {valor}"))
                     .size(12.5).color(MUTED).monospace());
@@ -1976,13 +2016,12 @@ impl App {
         titulo_secao(ui, "O que não fazemos, e por quê");
         ui.add_space(8.0);
         for (mito, motivo) in catalog::NAO_FAZ {
-            egui::Frame::default().fill(SUPERFICIE).stroke(Stroke::new(1.0_f32, BORDA))
-                .rounding(Rounding::same(RAIO_CARTAO)).inner_margin(egui::Margin::same(12.0))
+            cartao(false).inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(*mito).size(14.0).strong().color(TEXTO));
                     ui.label(RichText::new(*motivo).size(13.0).color(TEXTO2));
                 });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
     }
 }
@@ -1990,18 +2029,6 @@ impl App {
 impl App {
     fn painel_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // Cabeçalho de janela de terminal, como no site: três pontos
-            // discretos, título em fonte mono e nada de enfeite além disso.
-            for cor in [
-                Color32::from_rgb(0xE0, 0x6C, 0x5F),
-                ACENTO,
-                SUCESSO,
-            ] {
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 5.5, cor);
-            }
-            ui.add_space(4.0);
             logo(ui, 18.0);
             ui.label(RichText::new("Terminal ao vivo")
                 .size(13.0).strong().color(TEXTO).monospace());
@@ -2032,7 +2059,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new("banana@optimizer")
-                                .size(12.5).color(SUCESSO).monospace().strong());
+                                .size(12.5).color(ACENTO).monospace().strong());
                             ui.label(RichText::new("~ %")
                                 .size(12.5).color(TERM_DIM).monospace());
                             ui.label(RichText::new(if self.terminal.is_empty() {
@@ -2100,11 +2127,11 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 etiqueta(ui, if self.modo_simples {
-                    "PRÉVIA — nada foi alterado ainda"
+                    "Prévia — nada foi alterado ainda"
                 } else {
-                    "SIMULAÇÃO — nada foi alterado"
+                    "Simulação — nada foi alterado"
                 }, INFO);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new(if self.modo_simples {
                     format!("{} coisa(s) vão acontecer, nesta lista. Só começa se você tocar em \u{201c}Fazer agora\u{201d}.", ids.len())
                 } else {
@@ -2131,7 +2158,11 @@ impl App {
                                 if !self.modo_simples {
                                     etiqueta(ui, item.risco.rotulo(),
                                         if item.risco == Risco::Seguro { SUCESSO } else { AVISO });
-                                    if item.admin { etiqueta(ui, "administrador", AVISO); }
+                                }
+                                if item.admin && sem_elevacao {
+                                    etiqueta(ui, "precisa administrador", AVISO);
+                                } else if item.admin && !self.modo_simples {
+                                    etiqueta(ui, "administrador", AVISO);
                                 }
                             });
                             if self.modo_simples
@@ -2177,10 +2208,10 @@ impl App {
                 if !ids_admin.is_empty() {
                     ui.add_space(8.0);
                     ui.label(RichText::new(format!(
-                        "{} item(ns) desta lista precisa(m) de administrador e o \
-                         BananaOptimizer está aberto sem elevação — sem isso eles não \
-                         aplicam. Reabra como administrador (o Windows confirma uma vez) \
-                         ou aplique agora só os {} que não precisam.",
+                        "{} item(ns) desta lista precisa(m) de administrador. O programa \
+                         está aberto sem ele, então o Windows bloquearia esses itens — \
+                         eles não seriam aplicados. Reabra como administrador (o Windows \
+                         pede confirmação uma vez) ou aplique agora só os {} que não precisam.",
                         ids_admin.len(), ids_sem_admin.len()))
                         .size(13.0).color(AVISO));
                 }
@@ -2307,7 +2338,7 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(RichText::new("Banana").size(16.0).strong().color(TEXTO));
-                        ui.label(RichText::new("Optimizer").size(16.0).color(MUTED));
+                        ui.label(RichText::new("Optimizer").size(16.0).strong().color(ACENTO));
                     });
                     if largura >= 820.0 {
                         ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -2349,7 +2380,7 @@ impl eframe::App for App {
                         }
                         if engine::sistema_atual() == Sistema::Windows
                             && self.eh_admin == Some(false)
-                            && botao_secundario(ui, "Reabrir como administrador", !self.ocupado).clicked() {
+                            && botao_principal(ui, "Reabrir como administrador", !self.ocupado).clicked() {
                             self.reabrir_admin(ctx);
                         }
                         if !self.modo_simples && largura >= 820.0
@@ -2483,8 +2514,8 @@ impl eframe::App for App {
                     .show(ui, |ui| {
                     ui.set_min_height((ui.available_height() - 20.0).max(0.0));
                     if !rail {
-                        ui.label(RichText::new("Menu").size(10.5).color(MUTED).strong());
-                        ui.add_space(6.0);
+                        ui.label(RichText::new("Menu").size(11.0).color(MUTED).strong());
+                        ui.add_space(8.0);
                     }
                     for (tela, nome, sigla) in TELAS {
                         if !self.tela_visivel(tela) { continue; }
@@ -2559,14 +2590,14 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                     }
                     if !rail && ui.available_height() > 170.0 {
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
                         cartao(false)
-                            .inner_margin(egui::Margin::same(14.0))
+                            .inner_margin(egui::Margin::same(16.0))
                             .show(ui, |ui| {
                                 ui.label(RichText::new("Tudo acontece no seu PC")
                                     .size(13.0).strong().color(TEXTO));
                                 ui.label(RichText::new("Sem conta e sem enviar seus dados.")
-                                    .size(11.5).color(MUTED));
+                                    .size(12.0).color(MUTED));
                             });
                     }
                     });
@@ -2610,7 +2641,7 @@ impl eframe::App for App {
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.label(RichText::new(&resultado).size(14.0).color(TEXTO));
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if botao_principal(ui, "Concluir", true).clicked() {
                             fechar = true;
@@ -2631,7 +2662,7 @@ impl eframe::App for App {
     }
 }
 
-/// Ícone do programa: arco crescente banana sobre grafite, gerado em código
+/// Ícone do programa: arco crescente lima sobre grafite, gerado em código
 /// (sem arquivo externo). Usado na janela e na barra de tarefas; o .ico em
 /// assets/ é a mesma arte para o executável/atalho no Windows.
 fn icone_programa() -> egui::IconData {
@@ -2651,9 +2682,9 @@ fn icone_programa() -> egui::IconData {
             let px: [u8; 4] = if !dentro {
                 [0, 0, 0, 0]
             } else if d1 < 0.34 && d2 > 0.30 {
-                [0xEB, 0xC3, 0x3F, 255]
+                [0xB7, 0xD9, 0x4E, 255]
             } else {
-                [0x16, 0x15, 0x13, 255]
+                [0x0C, 0x0D, 0x0C, 255]
             };
             rgba.extend_from_slice(&px);
         }

@@ -248,11 +248,7 @@ fn reg_gravar(chave: &str, nome: &str, valor: Valor, cb: Callback) -> Result<(),
         Valor::Dword(n) => ("REG_DWORD", n.to_string()),
         Valor::Texto(t) => ("REG_SZ", t.to_string()),
     };
-    if nome == "@" {
-        rodar_ev("reg", &["add", chave, "/ve", "/t", tipo, "/d", &dado, "/f"], cb, true).map(|_| ())
-    } else {
-        rodar_ev("reg", &["add", chave, "/v", nome, "/t", tipo, "/d", &dado, "/f"], cb, true).map(|_| ())
-    }
+    reg_gravar_texto(chave, nome, tipo, &dado, cb)
 }
 
 fn reg_gravar_texto(chave: &str, nome: &str, tipo: &str, dado: &str, cb: Callback) -> Result<(), String> {
@@ -851,6 +847,13 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
             backup::save(&store)?;
             // SCHEME_MIN = Alto Desempenho
             rodar_ev("powercfg", &["/setactive", "SCHEME_MIN"], cb, true)?;
+            // Exit code 0 não basta: confere o plano realmente ativo
+            // (GUID canônico do Alto Desempenho no Windows).
+            let ativo = plano_guid_atual().unwrap_or_default();
+            if !ativo.eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") {
+                return Err(format!(
+                    "pedi o plano Alto Desempenho mas o ativo continua {ativo}"));
+            }
             feito.push("plano Alto Desempenho ativado".into());
         }
         Acao::ServicosManual(servicos) => {
@@ -871,6 +874,10 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
             backup::save(&store)?;
             for s in existentes {
                 rodar_ev("sc", &["config", s, "start=", "demand"], cb, true)?;
+                if !servico_tipo(s).contains("DEMAND") {
+                    return Err(format!(
+                        "serviço {s}: pedi Manual mas a conferência não confirmou"));
+                }
                 feito.push(format!("serviço {s} -> Manual"));
             }
         }
@@ -885,6 +892,10 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
                 feito.push("hibernação já estava desligada".into());
             } else {
                 rodar_ev("powercfg", &["/hibernate", "off"], cb, true)?;
+                if reg_ler(r"HKLM\SYSTEM\CurrentControlSet\Control\Power",
+                    "HibernateEnabled").as_deref() == Some("dword:1") {
+                    return Err("pedi para desligar a hibernação mas ela continua ligada".into());
+                }
                 feito.push("hibernação desligada".into());
             }
         }
@@ -944,6 +955,11 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
                 ("PauseUpdatesExpiryTime", fim.as_str()),
             ] {
                 reg_gravar_texto(UPDATE_UX, nome, "REG_SZ", valor, cb)?;
+                if reg_ler(UPDATE_UX, nome).as_deref()
+                    != Some(format!("texto:{valor}").as_str()) {
+                    return Err(format!(
+                        "{nome} foi gravado mas a releitura não confirmou a pausa"));
+                }
             }
             feito.push(format!("Windows Update pausado até {fim}; desfazer retoma na hora"));
         }
@@ -1014,6 +1030,10 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
                 feito.push(format!("{schema} {chave} já estava como pedido"));
             } else {
                 gsettings_gravar(schema, chave, valor, cb)?;
+                if gsettings_ler(schema, chave).as_deref() != Some(*valor) {
+                    return Err(format!(
+                        "{schema} {chave} foi gravado mas a releitura não confirmou"));
+                }
                 feito.push(format!("{schema} {chave} = {valor}"));
             }
         }
@@ -1034,6 +1054,10 @@ pub fn aplicar_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, Str
                     feito.push(format!("{schema} {chave} já estava como pedido"));
                 } else {
                     gsettings_gravar(schema, chave, valor, cb)?;
+                    if gsettings_ler(schema, chave).as_deref() != Some(*valor) {
+                        return Err(format!(
+                            "{schema} {chave} foi gravado mas a releitura não confirmou"));
+                    }
                     feito.push(format!("{schema} {chave} = {valor}"));
                 }
             }
@@ -1283,6 +1307,11 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
                     Some("ausente") => {
                         if reg_ler(v.chave, v.nome).is_some() {
                             reg_apagar(v.chave, v.nome, cb)?;
+                            if reg_ler(v.chave, v.nome).is_some() {
+                                return Err(format!(
+                                    "{} \\ {} continua no registro; backup mantido",
+                                    v.chave, v.nome));
+                            }
                         }
                         store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} removido (volta ao padrão)", v.chave, v.nome));
@@ -1299,6 +1328,11 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
                             let t = valor.strip_prefix("texto:").unwrap_or(valor);
                             reg_gravar_texto(v.chave, v.nome, "REG_SZ", t, cb)?;
                         }
+                        if reg_ler(v.chave, v.nome).as_deref() != Some(valor) {
+                            return Err(format!(
+                                "{} \\ {} não voltou ao original; backup mantido",
+                                v.chave, v.nome));
+                        }
                         store.remove(&chave_backup);
                         feito.push(format!("{} \\ {} restaurado (original)", v.chave, v.nome));
                     }
@@ -1309,6 +1343,9 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
         Acao::PlanoAltoDesempenho => match store.get("powerplan").cloned() {
             Some(guid) => {
                 rodar_ev("powercfg", &["/setactive", &guid], cb, true)?;
+                if !plano_guid_atual().unwrap_or_default().eq_ignore_ascii_case(&guid) {
+                    return Err("o plano original não voltou a ficar ativo; backup mantido".into());
+                }
                 store.remove("powerplan");
                 feito.push("plano de energia original restaurado".into());
             }
@@ -1327,6 +1364,15 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
                         "demand"
                     };
                     rodar_ev("sc", &["config", s, "start=", modo], cb, true)?;
+                    let esperado = match modo {
+                        "auto" | "delayed-auto" => "AUTO",
+                        "disabled" => "DISABLED",
+                        _ => "DEMAND",
+                    };
+                    if !servico_tipo(s).contains(esperado) {
+                        return Err(format!(
+                            "serviço {s} não voltou ao modo original; backup mantido"));
+                    }
                     store.remove(&format!("svc:{s}"));
                     feito.push(format!("serviço {s} -> {modo} (original)"));
                 }
@@ -1340,6 +1386,10 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
                 feito.push("hibernação já estava desligada antes; continua desligada".into());
             } else {
                 rodar_ev("powercfg", &["/hibernate", "on"], cb, true)?;
+                if reg_ler(r"HKLM\SYSTEM\CurrentControlSet\Control\Power",
+                    "HibernateEnabled").as_deref() == Some("dword:0") {
+                    return Err("pedi para religar a hibernação mas ela continua desligada; backup mantido".into());
+                }
                 feito.push("hibernação religada".into());
             }
             store.remove("hibernacao");
@@ -1416,6 +1466,10 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
             match store.get(&format!("gset:{schema}|{chave}")).cloned() {
                 Some(valor) => {
                     gsettings_gravar(schema, chave, &valor, cb)?;
+                    if gsettings_ler(schema, chave).as_deref() != Some(valor.as_str()) {
+                        return Err(format!(
+                            "{schema} {chave} não voltou ao original; backup mantido"));
+                    }
                     store.remove(&format!("gset:{schema}|{chave}"));
                     feito.push(format!("{schema} {chave} = {valor} (original)"));
                 }
@@ -1427,6 +1481,10 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
                 match store.get(&format!("gset:{schema}|{chave}")).cloned() {
                     Some(valor) => {
                         gsettings_gravar(schema, chave, &valor, cb)?;
+                        if gsettings_ler(schema, chave).as_deref() != Some(valor.as_str()) {
+                            return Err(format!(
+                                "{schema} {chave} não voltou ao original; backup mantido"));
+                        }
                         store.remove(&format!("gset:{schema}|{chave}"));
                         feito.push(format!("{schema} {chave} = {valor} (original)"));
                     }
@@ -1477,6 +1535,10 @@ pub fn desfazer_com_eventos(item: &Item, cb: Callback) -> Result<Vec<String>, St
             match store.get(&format!("powerprofile:{}", item.id)).cloned() {
                 Some(perfil) => {
                     rodar_ev("powerprofilesctl", &["set", &perfil], cb, true)?;
+                    if perfil_energia_atual().as_deref() != Some(perfil.as_str()) {
+                        return Err(format!(
+                            "perfil {perfil} não voltou a ficar ativo; backup mantido"));
+                    }
                     store.remove(&format!("powerprofile:{}", item.id));
                     feito.push(format!("perfil de energia restaurado: {perfil} (original)"));
                 }
@@ -2317,6 +2379,13 @@ pub fn winget_instalar(id: &str, cb: Callback) -> Result<String, String> {
         "--disable-interactivity",
         "--accept-package-agreements", "--accept-source-agreements",
     ], cb, true)?;
+    // Exit code 0 do winget nem sempre é instalação de verdade
+    // (pacote já presente, instalador que falhou em silêncio).
+    let lista = winget_listar().unwrap_or_default();
+    if !lista.split_whitespace().any(|t| t == id) {
+        return Err(format!(
+            "{id} não apareceu na lista do winget depois de instalar"));
+    }
     Ok(format!("{id} instalado pelo winget"))
 }
 
